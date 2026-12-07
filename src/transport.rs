@@ -1,0 +1,243 @@
+//! `bt_hci::transport::Transport` on top of the SPI [`Link`].
+
+use core::cell::Cell;
+
+use bt_hci::transport::{PacketKind, PacketToController, PacketToHost, Transport, WithIndicator};
+use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+use embassy_sync::mutex::Mutex;
+use embedded_hal::digital::{InputPin, OutputPin};
+use embedded_hal_async::delay::DelayNs;
+use embedded_hal_async::digital::Wait;
+use embedded_hal_async::spi::SpiBus;
+
+use crate::Error;
+use crate::spi::{Link, wait_irq};
+
+/// Largest HCI packet with type byte: an event is 1 + 2 + 255, ACL is bounded the same way by bt-hci.
+const MAX_PACKET: usize = 259;
+/// RX holds one full packet plus the start of the next one.
+const RX_BUF: usize = 2 * MAX_PACKET;
+
+const OPCODE_RESET: u16 = 0x0C03;
+/// `ACI_HAL_WRITE_CONFIG_DATA` (OGF 0x3F, OCF 0x000C).
+const OPCODE_WRITE_CONFIG: u16 = 0xFC0C;
+/// Write config offset 0x2C (link-layer-only) = 1. UM1865 table 285.
+/// Valid only as the first command after a reset.
+const LL_ONLY: [u8; 7] = [0x01, 0x0C, 0xFC, 0x03, 0x2C, 0x01, 0x01];
+/// Command Complete for HCI Reset, status success. Sent to the host after the LL-only setup.
+const RESET_COMPLETE: [u8; 7] = [0x04, 0x0E, 0x04, 0x01, 0x03, 0x0C, 0x00];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    Ready,
+    /// RESET was pulsed. The reader drops old data and waits for the boot event.
+    ResetPending,
+    WaitBoot,
+    /// LL-only was sent. The reader waits for its Command Complete.
+    WaitLlOnly,
+}
+
+/// Counters for odd chip behaviour. They never cause an error.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Stats {
+    /// Bytes dropped because they did not start a valid packet.
+    pub dropped: u32,
+    /// Packets dropped during the reset sequence.
+    pub reset_dropped: u32,
+    /// `EVT_BLUE_INITIALIZED` seen outside a reset: the chip restarted and lost LL-only mode.
+    pub unexpected_boots: u32,
+}
+
+struct Reader<IRQ> {
+    irq: IRQ,
+    buf: [u8; RX_BUF],
+    len: usize,
+}
+
+/// BlueNRG-MS HCI transport.
+///
+/// HCI Reset (`0x0C03`) never goes to the chip. The driver pulses RESET, waits
+/// for the boot event, enables link-layer-only mode and then answers the host
+/// with a Command Complete for Reset. So every host start gives a clean chip.
+///
+/// Call [`Transport::read`] from one task only (bt-hci `ExternalController` does this).
+// shortcut: NoopRawMutex = one executor only; make the mutex generic for multi-core users.
+pub struct BlueNrg<SPI, CS, IRQ, RST, D> {
+    link: Mutex<NoopRawMutex, Link<SPI, CS, RST, D>>,
+    reader: Mutex<NoopRawMutex, Reader<IRQ>>,
+    state: Cell<State>,
+    stats: Cell<Stats>,
+}
+
+impl<SPI, CS, IRQ, RST, D> BlueNrg<SPI, CS, IRQ, RST, D>
+where
+    SPI: SpiBus,
+    CS: OutputPin,
+    IRQ: InputPin + Wait,
+    RST: OutputPin,
+    D: DelayNs,
+{
+    /// Creates the transport. Drive CS high and IRQ as input with pull-down before.
+    /// The chip is reset when the host sends HCI Reset.
+    pub fn new(spi: SPI, cs: CS, irq: IRQ, rst: RST, delay: D) -> Self {
+        Self {
+            link: Mutex::new(Link::new(spi, cs, rst, delay)),
+            reader: Mutex::new(Reader { irq, buf: [0; RX_BUF], len: 0 }),
+            state: Cell::new(State::Ready),
+            stats: Cell::new(Stats::default()),
+        }
+    }
+
+    /// Returns the counters.
+    pub fn stats(&self) -> Stats {
+        self.stats.get()
+    }
+
+    fn count(&self, f: impl FnOnce(&mut Stats)) {
+        let mut s = self.stats.get();
+        f(&mut s);
+        self.stats.set(s);
+    }
+
+    /// Takes the next complete packet from the RX buffer and handles the reset states.
+    /// Returns the packet length if it must go to the host.
+    fn next_packet(&self, r: &mut Reader<IRQ>) -> Result<Option<usize>, Error> {
+        loop {
+            let Some(n) = self.frame_len(r) else { return Ok(None) };
+            let p = &r.buf[..n];
+            let boot = p.len() >= 6 && p[1] == 0xFF && p[3..5] == [0x01, 0x00];
+            let deliver = match self.state.get() {
+                State::Ready | State::ResetPending => {
+                    if boot {
+                        self.count(|s| s.unexpected_boots += 1);
+                    }
+                    true
+                }
+                State::WaitBoot if boot => {
+                    if p[5] != 0x01 {
+                        r.len = 0;
+                        self.state.set(State::Ready);
+                        return Err(Error::Boot(p[5]));
+                    }
+                    self.state.set(State::WaitLlOnly);
+                    false
+                }
+                State::WaitLlOnly if is_complete(p, OPCODE_WRITE_CONFIG) => {
+                    let status = p[6];
+                    self.state.set(State::Ready);
+                    if status != 0 {
+                        r.len = 0;
+                        return Err(Error::LlOnly(status));
+                    }
+                    // Replace the LL-only reply with the Reset reply the host waits for.
+                    r.buf[..RESET_COMPLETE.len()].copy_from_slice(&RESET_COMPLETE);
+                    r.buf.copy_within(n..r.len, RESET_COMPLETE.len());
+                    r.len = r.len - n + RESET_COMPLETE.len();
+                    return Ok(Some(RESET_COMPLETE.len()));
+                }
+                State::WaitBoot | State::WaitLlOnly => {
+                    self.count(|s| s.reset_dropped += 1);
+                    false
+                }
+            };
+            if deliver {
+                return Ok(Some(n));
+            }
+            self.consume(r, n);
+        }
+    }
+
+    /// Returns the length of the complete packet at the start of the buffer.
+    /// Drops data that does not start a valid packet.
+    fn frame_len(&self, r: &mut Reader<IRQ>) -> Option<usize> {
+        let b = &r.buf[..r.len];
+        let need = match b.first()? {
+            0x04 if b.len() >= 3 => 3 + b[2] as usize,
+            0x02 if b.len() >= 5 => 5 + u16::from_le_bytes([b[3], b[4]]) as usize,
+            0x04 | 0x02 => return None,
+            _ => MAX_PACKET + 1,
+        };
+        if need > MAX_PACKET {
+            // shortcut: drops the whole buffer; resync on the next IRQ frame is good enough for SPI.
+            self.count(|s| s.dropped += r.len as u32);
+            r.len = 0;
+            return None;
+        }
+        (b.len() >= need).then_some(need)
+    }
+
+    fn consume(&self, r: &mut Reader<IRQ>, n: usize) {
+        r.buf.copy_within(n..r.len, 0);
+        r.len -= n;
+    }
+
+    /// Reads one SPI frame into the RX buffer. Sends LL-only when the boot event arrived.
+    async fn fill(&self, r: &mut Reader<IRQ>) -> Result<(), Error> {
+        wait_irq(&mut r.irq).await?;
+        let mut link = self.link.lock().await;
+        if self.state.get() == State::ResetPending {
+            // Data from before the reset is stale.
+            r.len = 0;
+            self.state.set(State::WaitBoot);
+        }
+        let len = r.len;
+        let n = link.read(&mut r.irq, &mut r.buf[len..]).await?;
+        r.len += n;
+        if self.state.get() == State::WaitBoot {
+            if let Some(n) = self.frame_len(r) {
+                let p = &r.buf[..n];
+                if p.len() >= 6 && p[1] == 0xFF && p[3..5] == [0x01, 0x00] && p[5] == 0x01 {
+                    // Must be the first command after reset, so send it with the bus still locked.
+                    link.write(&LL_ONLY).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn is_complete(p: &[u8], opcode: u16) -> bool {
+    p.len() >= 7 && p[0] == 0x04 && p[1] == 0x0E && u16::from_le_bytes([p[4], p[5]]) == opcode
+}
+
+impl<SPI, CS, IRQ, RST, D> embedded_io::ErrorType for BlueNrg<SPI, CS, IRQ, RST, D> {
+    type Error = Error;
+}
+
+impl<SPI, CS, IRQ, RST, D> Transport for BlueNrg<SPI, CS, IRQ, RST, D>
+where
+    SPI: SpiBus,
+    CS: OutputPin,
+    IRQ: InputPin + Wait,
+    RST: OutputPin,
+    D: DelayNs,
+{
+    async fn read<'a, P: PacketToHost<'a>>(&self, rx: &'a mut [u8]) -> Result<P, Error> {
+        let mut r = self.reader.lock().await;
+        loop {
+            if let Some(n) = self.next_packet(&mut r)? {
+                let mut bytes = &r.buf[..n];
+                let kind = PacketKind::read(&mut bytes)?;
+                let packet = P::read_hci(kind, &mut bytes, rx);
+                self.consume(&mut r, n);
+                return Ok(packet?);
+            }
+            self.fill(&mut r).await?;
+        }
+    }
+
+    async fn write<P: PacketToController>(&self, tx: &P) -> Result<(), Error> {
+        let mut buf = [0u8; MAX_PACKET];
+        let mut out = &mut buf[..];
+        WithIndicator::new(tx).write_hci(&mut out).map_err(|_| Error::TooLarge)?;
+        let n = MAX_PACKET - out.len();
+        let mut link = self.link.lock().await;
+        if buf[0] == PacketKind::Cmd as u8 && u16::from_le_bytes([buf[1], buf[2]]) == OPCODE_RESET {
+            link.hard_reset().await?;
+            self.state.set(State::ResetPending);
+            return Ok(());
+        }
+        link.write(&buf[..n]).await
+    }
+}

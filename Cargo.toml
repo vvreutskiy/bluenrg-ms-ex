@@ -1,0 +1,37 @@
+[package]
+name = "bluenrg-ms"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Async bt-hci transport for the ST BlueNRG-MS (SPBTLE-RF) BLE network coprocessor over SPI"
+
+[features]
+defmt = ["dep:defmt", "bt-hci/defmt", "embassy-sync/defmt"]
+
+[dependencies]
+bt-hci = { version = "0.10", default-features = false }
+embassy-sync = "0.8"
+embedded-io = "0.7"
+embedded-hal = "1.0"
+embedded-hal-async = "1.0"
+defmt = { version = "1.0", optional = true }
+
+[dev-dependencies]
+bt-hci = "0.10"
+critical-section = { version = "1", features = ["std"] }
+embassy-futures = "0.1"
+embedded-hal = "1.0"
+embedded-hal-async = "1.0"
+
+[workspace]
+members = ["examples/b-l475e-iot01a"]
+# Host-only `cargo test` at the root; firmware builds run from the example dir.
+default-members = ["."]
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+debug = 2
+lto = "fat"
+codegen-units = 1

@@ -1,0 +1,22 @@
+[package]
+name = "b-l475e-iot01a"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+bluenrg-ms = { path = "../..", features = ["defmt"] }
+bt-hci = { version = "0.10", features = ["defmt"] }
+embassy-futures = "0.1"
+static_cell = "2"
+trouble-host = { version = "0.8.0", default-features = false, features = ["peripheral", "central", "gatt", "derive", "default-packet-pool", "defmt"] }
+embassy-stm32 = { version = "0.6.0", features = ["stm32l475vg", "time-driver-any", "exti", "memory-x", "unstable-pac", "defmt"] }
+embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread", "defmt"] }
+embassy-time = { version = "0.5", features = ["defmt", "defmt-timestamp-uptime"] }
+defmt = "1.0"
+defmt-rtt = "1.0"
+panic-probe = { version = "1.0", features = ["print-defmt"] }
+cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7"
+cortex-m-semihosting = "0.5"
