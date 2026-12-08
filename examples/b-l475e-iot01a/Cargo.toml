@@ -9,6 +9,8 @@ publish = false
 bluenrg-ms = { path = "../..", features = ["defmt"] }
 bt-hci = { version = "0.10", features = ["defmt"] }
 embassy-futures = "0.1"
+embedded-io = "0.7"
+embedded-io-async = "0.7"
 static_cell = "2"
 trouble-host = { version = "0.8.0", default-features = false, features = ["peripheral", "central", "scan", "gatt", "derive", "default-packet-pool", "defmt"] }
 embassy-stm32 = { version = "0.6.0", features = ["stm32l475vg", "time-driver-any", "exti", "memory-x", "unstable-pac", "defmt"] }
@@ -50,5 +52,10 @@ bench = false
 
 [[bin]]
 name = "restart"
+test = false
+bench = false
+
+[[bin]]
+name = "config"
 test = false
 bench = false
