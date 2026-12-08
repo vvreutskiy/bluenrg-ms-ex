@@ -1,6 +1,6 @@
 mod common;
 
-use bluenrg_ms::Error;
+use bluenrg_ms::{Error, Stats};
 use bluenrg_ms::aci::SetTxPowerLevel;
 use bt_hci::cmd::controller_baseband::Reset;
 use bt_hci::cmd::{Cmd, SyncCmd};
@@ -43,8 +43,7 @@ fn reset_is_intercepted_and_enables_ll_only() {
     assert_eq!(data, RESET_COMPLETE[1..]);
 
     let c = c.borrow();
-    let wire: Vec<u8> = c.spans.iter().filter(|s| s[0] == 0x0A).flat_map(|s| s[5..].to_vec()).collect();
-    assert_eq!(wire, LL_ONLY, "only LL-only goes to the chip, never HCI Reset");
+    assert_eq!(wire(&c), LL_ONLY, "only LL-only goes to the chip, never HCI Reset");
     assert!(!c.spans.iter().any(|s| s.ends_with(&RESET)));
     assert_eq!(t.stats().unexpected_boots, 0);
 }
@@ -114,12 +113,100 @@ fn two_events_in_one_frame_and_one_event_in_two_frames() {
     assert_eq!(read_kind(&t).unwrap().1, DISCONNECT[1..]);
 }
 
+const NO_STATS: Stats = Stats { dropped: 0, reset_dropped: 0, unexpected_boots: 0 };
+
 #[test]
-fn unexpected_boot_is_counted_and_passed_up() {
-    let chip = Chip { rx: BOOT_EVENT.into(), ..Default::default() };
-    let (t, _c) = nrg(chip);
-    assert_eq!(read_kind(&t).unwrap().1, BOOT_EVENT[1..]);
+fn runtime_boot_in_ready_is_restarted_then_reset_recovers() {
+    let (t, c) = nrg(booting_chip());
+    block_on(t.write(&Reset::new())).unwrap();
+    assert_eq!(read_kind(&t).unwrap().1, RESET_COMPLETE[1..]);
+
+    c.borrow_mut().rx.extend(BOOT_EVENT); // the chip restarts by itself, no RST pulse
+    assert_eq!(read_kind(&t), Err(Error::Restarted(0x01)));
+    assert_eq!(t.stats(), Stats { unexpected_boots: 1, ..NO_STATS });
+    assert_eq!(wire(&c.borrow()), LL_ONLY);
+    assert_eq!(c.borrow().resets, 1);
+
+    c.borrow_mut().responses.push((LL_ONLY.to_vec(), LL_ONLY_OK.to_vec()));
+    block_on(t.write(&Reset::new())).unwrap();
+    assert_eq!(read_kind(&t).unwrap().1, RESET_COMPLETE[1..]);
+    let c = c.borrow();
+    assert_eq!(wire(&c), [LL_ONLY, LL_ONLY].concat());
+    assert_eq!(c.resets, 2);
+    assert!(!c.spans.iter().any(|s| s.ends_with(&RESET)));
     assert_eq!(t.stats().unexpected_boots, 1);
+}
+
+#[test]
+fn runtime_boot_any_reason_is_restarted() {
+    let (t, c) = nrg(booting_chip());
+    block_on(t.write(&Reset::new())).unwrap();
+    assert_eq!(read_kind(&t).unwrap().1, RESET_COMPLETE[1..]);
+    let reasons: Vec<u8> = (0x00..=0x09).chain([0xFF]).collect();
+    for r in &reasons {
+        c.borrow_mut().rx.extend(boot_event(*r));
+        assert_eq!(read_kind(&t), Err(Error::Restarted(*r)));
+    }
+    assert_eq!(t.stats(), Stats { unexpected_boots: reasons.len() as u32, ..NO_STATS });
+    assert_eq!(wire(&c.borrow()), LL_ONLY, "the driver wrote nothing after the first reset");
+    assert_eq!(c.borrow().resets, 1);
+}
+
+#[test]
+fn boot_during_ll_only_wait_is_restarted() {
+    let mut chip = booting_chip();
+    chip.responses[0].1 = BOOT_EVENT.to_vec(); // the chip restarts instead of answering LL-only
+    let (t, c) = nrg(chip);
+    block_on(t.write(&Reset::new())).unwrap();
+    assert_eq!(read_kind(&t), Err(Error::Restarted(0x01)));
+    assert_eq!(t.stats(), Stats { unexpected_boots: 1, ..NO_STATS });
+    assert_eq!(wire(&c.borrow()), LL_ONLY, "LL-only sent once, not repeated");
+    assert_eq!(c.borrow().resets, 1);
+
+    c.borrow_mut().rx.extend(DISCONNECT);
+    assert_eq!(read_kind(&t).unwrap().1, DISCONNECT[1..]);
+}
+
+#[test]
+fn stale_packets_before_reset_are_dropped_without_restart_error() {
+    let mut chip = booting_chip();
+    chip.rx = [&DISCONNECT[..], &BOOT_EVENT].concat().into(); // one 13-byte frame
+    let (t, c) = nrg(chip);
+    assert_eq!(read_kind(&t).unwrap().1, DISCONNECT[1..]); // the boot event stays in the buffer
+    block_on(t.write(&Reset::new())).unwrap();
+    assert_eq!(read_kind(&t).unwrap().1, RESET_COMPLETE[1..]);
+    assert_eq!(t.stats(), Stats { reset_dropped: 1, ..NO_STATS });
+    assert_eq!(wire(&c.borrow()), LL_ONLY);
+}
+
+#[test]
+fn boot_event_pending_before_first_reset_does_not_fail_init() {
+    let mut chip = booting_chip();
+    chip.rx = BOOT_EVENT.to_vec().into(); // power-on boot event, as when RESET was released early
+    let (t, _c) = nrg(chip);
+    let mut rx = [0u8; 259];
+    // trouble polls the reader before the Reset command, so the reader sees the event first.
+    let read = async { t.read::<ControllerToHostPacket<'_>>(&mut rx).await.map(|p| matches!(p, ControllerToHostPacket::Event(e) if e.data == &RESET_COMPLETE[3..])) };
+    let reset = async {
+        t.write(&Reset::new()).await.unwrap();
+        core::future::pending::<()>().await
+    };
+    match block_on(select(read, reset)) {
+        embassy_futures::select::Either::First(r) => assert_eq!(r, Ok(true)),
+        embassy_futures::select::Either::Second(_) => unreachable!(),
+    }
+    assert_eq!(t.stats(), Stats { reset_dropped: 1, ..NO_STATS });
+}
+
+#[test]
+fn acl_packet_that_looks_like_boot_is_not_a_restart() {
+    let acl = [0x02, 0xFF, 0x00, 0x01, 0x00, 0x07];
+    let (t, c) = nrg(booting_chip());
+    block_on(t.write(&Reset::new())).unwrap();
+    assert_eq!(read_kind(&t).unwrap().1, RESET_COMPLETE[1..]);
+    c.borrow_mut().rx.extend(acl);
+    assert_eq!(read_kind(&t), Ok((0x02, vec![0x07])));
+    assert_eq!(t.stats().unexpected_boots, 0);
 }
 
 /// Boots the mock with an intercepted Reset, then runs `cmd` through ExternalController.
@@ -191,6 +278,5 @@ fn tx_power_exec_success_bytes_on_wire() {
     chip.responses.push((TX_MINUS2.to_vec(), TX_OK.to_vec()));
     let ((), c) = exec_after_reset(chip, SetTxPowerLevel::from_dbm(-2));
     let c = c.borrow();
-    let wire: Vec<u8> = c.spans.iter().filter(|s| s[0] == 0x0A).flat_map(|s| s[5..].to_vec()).collect();
-    assert_eq!(wire, [LL_ONLY.as_slice(), &TX_MINUS2].concat(), "LL-only, then TX power, no HCI Reset");
+    assert_eq!(wire(&c), [LL_ONLY.as_slice(), &TX_MINUS2].concat(), "LL-only, then TX power, no HCI Reset");
 }

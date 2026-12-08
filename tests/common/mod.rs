@@ -37,6 +37,8 @@ pub struct Chip {
     // State of the current CS window.
     pub reply: [u8; 5],
     pub announced: usize,
+    /// Pending polls of `wait_for_high`; a test that waits for data that never comes panics.
+    pub idle_polls: u32,
 }
 
 impl Chip {
@@ -187,7 +189,10 @@ impl embedded_hal_async::digital::Wait for Irq {
     async fn wait_for_high(&mut self) -> Result<(), Infallible> {
         // No waker: embassy_futures::block_on polls in a loop, so other joined futures progress.
         core::future::poll_fn(|_| {
-            if self.0.borrow().rx.is_empty() {
+            let mut c = self.0.borrow_mut();
+            if c.rx.is_empty() {
+                c.idle_polls += 1;
+                assert!(c.idle_polls < 1000, "read() waits with no data");
                 core::task::Poll::Pending
             } else {
                 core::task::Poll::Ready(Ok(()))
@@ -232,6 +237,16 @@ pub fn nrg(chip: Chip) -> (TestNrg, Shared) {
 }
 
 pub const BOOT_EVENT: [u8; 6] = [0x04, 0xFF, 0x03, 0x01, 0x00, 0x01];
+/// `EVT_BLUE_INITIALIZED` with the given reason.
+pub fn boot_event(reason: u8) -> [u8; 6] {
+    [0x04, 0xFF, 0x03, 0x01, 0x00, reason]
+}
+
+/// Packet bytes the host wrote, all write frames joined (header removed).
+pub fn wire(c: &Chip) -> Vec<u8> {
+    c.spans.iter().filter(|s| s[0] == 0x0A).flat_map(|s| s[5..].to_vec()).collect()
+}
+
 pub const LL_ONLY: [u8; 7] = [0x01, 0x0C, 0xFC, 0x03, 0x2C, 0x01, 0x01];
 pub const LL_ONLY_OK: [u8; 7] = [0x04, 0x0E, 0x04, 0x01, 0x0C, 0xFC, 0x00];
 

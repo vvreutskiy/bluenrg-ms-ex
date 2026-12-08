@@ -31,6 +31,12 @@ pub enum Error {
     Boot(u8),
     /// The chip rejected link-layer-only mode; the value is the status.
     LlOnly(u8),
+    /// The chip restarted on its own: `EVT_BLUE_INITIALIZED` outside a host Reset. The value is
+    /// the reason (UM1865 table 310; 1 = normal start, also a pin reset). All controller state
+    /// is lost and LL-only mode is off. Send HCI Reset again: rebuild the host stack or reset the
+    /// MCU. With split runners, stop all three. An app that rebuilds on every restart needs a
+    /// budget (for example 3 per hour), or a brownout loops forever.
+    Restarted(u8),
     /// A packet did not fit the caller's buffer or could not be parsed.
     Packet,
     /// The packet to write is larger than 259 bytes.

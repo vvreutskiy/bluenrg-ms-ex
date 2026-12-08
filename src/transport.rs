@@ -29,6 +29,8 @@ const RESET_COMPLETE: [u8; 7] = [0x04, 0x0E, 0x04, 0x01, 0x03, 0x0C, 0x00];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
+    /// Start state: no HCI Reset written yet. A boot event here is the chip's power-on one.
+    Idle,
     Ready,
     /// RESET was pulsed. The reader drops old data and waits for the boot event.
     ResetPending,
@@ -37,15 +39,16 @@ enum State {
     WaitLlOnly,
 }
 
-/// Counters for odd chip behaviour. They never cause an error.
+/// Counters for odd chip behaviour.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Stats {
     /// Bytes dropped because they did not start a valid packet.
     pub dropped: u32,
-    /// Packets dropped during the reset sequence.
+    /// Packets dropped during the reset sequence, including stale packets from before the reset
+    /// and a boot event that arrived before the first reset.
     pub reset_dropped: u32,
-    /// `EVT_BLUE_INITIALIZED` seen outside a reset: the chip restarted and lost LL-only mode.
+    /// Boot events the driver did not ask for. Each one ended `read()` with [`Error::Restarted`].
     pub unexpected_boots: u32,
 }
 
@@ -60,6 +63,10 @@ struct Reader<IRQ> {
 /// HCI Reset (`0x0C03`) never goes to the chip. The driver pulses RESET, waits
 /// for the boot event, enables link-layer-only mode and then answers the host
 /// with a Command Complete for Reset. So every host start gives a clean chip.
+///
+/// A chip restart that the host did not ask for ends `read()` with [`Error::Restarted`];
+/// send HCI Reset again to recover. Before the first HCI Reset, boot events are dropped
+/// (counted in `reset_dropped`) and no restart is reported.
 ///
 /// Call [`Transport::read`] from one task only (bt-hci `ExternalController` does this).
 // shortcut: NoopRawMutex = one executor only; make the mutex generic for multi-core users.
@@ -84,7 +91,7 @@ where
         Self {
             link: Mutex::new(Link::new(spi, cs, rst, delay)),
             reader: Mutex::new(Reader { irq, buf: [0; RX_BUF], len: 0 }),
-            state: Cell::new(State::Ready),
+            state: Cell::new(State::Idle),
             stats: Cell::new(Stats::default()),
         }
     }
@@ -106,24 +113,25 @@ where
         loop {
             let Some(n) = self.frame_len(r) else { return Ok(None) };
             let p = &r.buf[..n];
-            let boot = p.len() >= 6 && p[1] == 0xFF && p[3..5] == [0x01, 0x00];
-            let deliver = match self.state.get() {
-                State::Ready | State::ResetPending => {
-                    if boot {
-                        self.count(|s| s.unexpected_boots += 1);
-                    }
-                    true
+            let deliver = match (self.state.get(), boot_reason(p)) {
+                (State::Ready | State::WaitLlOnly, Some(reason)) => {
+                    // The chip restarted by itself: LL-only and all controller state are gone.
+                    self.count(|s| s.unexpected_boots += 1);
+                    r.len = 0;
+                    self.state.set(State::Ready);
+                    return Err(Error::Restarted(reason));
                 }
-                State::WaitBoot if boot => {
-                    if p[5] != 0x01 {
+                (State::Idle | State::Ready, None) => true,
+                (State::WaitBoot, Some(reason)) => {
+                    if reason != 0x01 {
                         r.len = 0;
                         self.state.set(State::Ready);
-                        return Err(Error::Boot(p[5]));
+                        return Err(Error::Boot(reason));
                     }
                     self.state.set(State::WaitLlOnly);
                     false
                 }
-                State::WaitLlOnly if is_complete(p, OPCODE_WRITE_CONFIG) => {
+                (State::WaitLlOnly, None) if is_complete(p, OPCODE_WRITE_CONFIG) => {
                     let status = p[6];
                     self.state.set(State::Ready);
                     if status != 0 {
@@ -136,7 +144,8 @@ where
                     r.len = r.len - n + RESET_COMPLETE.len();
                     return Ok(Some(RESET_COMPLETE.len()));
                 }
-                State::WaitBoot | State::WaitLlOnly => {
+                // ResetPending holds only data from before the reset. Idle drops the power-on boot event.
+                _ => {
                     self.count(|s| s.reset_dropped += 1);
                     false
                 }
@@ -188,13 +197,18 @@ where
             && let Some(n) = self.frame_len(r)
         {
             let p = &r.buf[..n];
-            if p.len() >= 6 && p[1] == 0xFF && p[3..5] == [0x01, 0x00] && p[5] == 0x01 {
+            if boot_reason(p) == Some(0x01) {
                 // Must be the first command after reset, so send it with the bus still locked.
                 link.write(&LL_ONLY).await?;
             }
         }
         Ok(())
     }
+}
+
+/// Reason of an `EVT_BLUE_INITIALIZED` packet (`04 FF 03 01 00 <reason>`).
+fn boot_reason(p: &[u8]) -> Option<u8> {
+    (p.len() == 6 && p[..5] == [0x04, 0xFF, 0x03, 0x01, 0x00]).then(|| p[5])
 }
 
 fn is_complete(p: &[u8], opcode: u16) -> bool {
