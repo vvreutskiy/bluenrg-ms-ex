@@ -10,7 +10,7 @@ bluenrg-ms = { path = "../..", features = ["defmt"] }
 bt-hci = { version = "0.10", features = ["defmt"] }
 embassy-futures = "0.1"
 static_cell = "2"
-trouble-host = { version = "0.8.0", default-features = false, features = ["peripheral", "central", "gatt", "derive", "default-packet-pool", "defmt"] }
+trouble-host = { version = "0.8.0", default-features = false, features = ["peripheral", "central", "scan", "gatt", "derive", "default-packet-pool", "defmt"] }
 embassy-stm32 = { version = "0.6.0", features = ["stm32l475vg", "time-driver-any", "exti", "memory-x", "unstable-pac", "defmt"] }
 embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread", "defmt"] }
 embassy-time = { version = "0.5", features = ["defmt", "defmt-timestamp-uptime"] }

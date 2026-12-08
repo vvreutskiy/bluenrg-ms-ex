@@ -27,6 +27,7 @@ embedded-hal-async = "1.0"
 members = ["examples/b-l475e-iot01a"]
 # Host-only `cargo test` at the root; firmware builds run from the example dir.
 default-members = ["."]
+exclude = ["resources"]
 
 [profile.dev]
 opt-level = 1
