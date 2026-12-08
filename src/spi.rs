@@ -69,6 +69,11 @@ where
         Ok(())
     }
 
+    /// Sleeps with the link's delay. The transport uses it for its bounded waits.
+    pub(crate) async fn sleep_us(&mut self, us: u32) {
+        self.delay.delay_us(us).await;
+    }
+
     /// Writes one complete HCI packet (type byte first).
     ///
     /// Splits the packet into frames of at most the room the chip announces.

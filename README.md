@@ -22,6 +22,7 @@ were Windows (bleak) and an nRF52840-DK with the trouble examples.
 | TX power (`aci::SetTxPowerLevel`) | 22 dB RSSI drop from 8 dBm to -18 dBm |
 | Run-time chip restart reported as `Error::Restarted` | 3/3 runs, the rebuilt stack advertises again |
 | LE Secure Connections pairing as central (Just Works) | 3/3 runs, encrypted reads |
+| Reset timeout when the chip does not boot (`Error::Timeout`), then recovery | 3/3 runs: timeout after 1149 ms, the next Reset works in 16 ms |
 
 ## Usage
 
@@ -49,7 +50,7 @@ stack.command(bluenrg_ms_ex::aci::SetTxPowerLevel::from_dbm(-2)).await?;
 
 HCI Reset never goes to the chip. The driver pulses RESET, waits for the boot event,
 enables LL-only mode and answers the host with a Command Complete. So each host start gives
-a clean chip.
+a clean chip. If the chip does not answer within about 1 s, `read()` returns `Error::Timeout`.
 
 Cargo feature `defmt` adds `defmt::Format` for the public types.
 
@@ -76,6 +77,7 @@ semihosting exit code: 0 is a pass, 1 is a fail.
 | `peripheral` | Battery Service peripheral "bluenrg-ms". `TX_DBM` at build time sets the TX power. |
 | `central` | Scans, connects to trouble `ble_bas_peripheral`, reads and subscribes. With `--features security` it pairs first. |
 | `restart` | Resets the chip behind the driver, then rebuilds the stack. |
+| `timeout` | Holds RESET low so HCI Reset times out, then checks that a second Reset works. |
 | `config` | Raw ACI/HCI diagnostic (config data, role, LeRand). It writes no flash. |
 
 ```sh
@@ -103,7 +105,10 @@ The host tests use a scripted mock of the chip. They check the exact bytes on th
 
 ## Known limits
 
-- No timeout while the driver waits for the boot event or the LL-only reply. Put the host in a timeout.
+- After HCI Reset the driver waits about 1 s (up to about 3 s if IRQ is stuck high) for the boot event and the LL-only reply, then `read()`
+  returns `Error::Timeout`. With trouble, `run()` ends with it; check the chip power and the RESET
+  and IRQ wiring, then rebuild the stack and send HCI Reset again. A chip that keeps sending other
+  data in that time is not bounded.
 - The chip gives 27-byte ACL packets and 1 ACL buffer, so throughput is low.
 - The chip does not know `LeSetResolvablePrivateAddrTimeout` (0x202E). The driver answers it with
   success, because trouble `security` stops its init on the error. The chip makes no RPAs.

@@ -326,3 +326,152 @@ fn unknown_cmd_for_other_opcode_passes_through() {
     c.borrow_mut().rx.extend([0x04, 0x0F, 0x04, 0x01, 0x01, 0x63, 0x0C]);
     assert_eq!(read_kind(&t), Ok((0x04, vec![0x0F, 0x04, 0x01, 0x01, 0x63, 0x0C])));
 }
+
+// Reset timeout. Times are virtual: 5 ms RESET pulse, then 1000 polls of 1 ms.
+const TIMEOUT_NS: std::ops::RangeInclusive<u64> = 1_005_000_000..=1_005_100_000;
+
+fn silent_chip() -> Chip {
+    Chip { on_reset: vec![], ..booting_chip() }
+}
+
+/// trouble's order: the reader is already waiting when HCI Reset is written.
+fn read_while_reset(t: &TestNrg) -> Result<Vec<u8>, Error> {
+    let mut rx = [0u8; 259];
+    let read = async {
+        t.read::<ControllerToHostPacket<'_>>(&mut rx).await.map(|p| match p {
+            ControllerToHostPacket::Event(e) => [&[e.kind.0, e.data.len() as u8][..], e.data].concat(),
+            _ => panic!("unexpected packet kind"),
+        })
+    };
+    let reset = async {
+        t.write(&Reset::new()).await.unwrap();
+        core::future::pending::<()>().await
+    };
+    match block_on(select(read, reset)) {
+        embassy_futures::select::Either::First(r) => r,
+        embassy_futures::select::Either::Second(_) => unreachable!(),
+    }
+}
+
+#[test]
+fn reset_times_out_when_chip_never_boots() {
+    let (t, c) = nrg(silent_chip());
+    block_on(t.write(&Reset::new())).unwrap();
+    assert_eq!(read_kind(&t), Err(Error::Timeout));
+    let c = c.borrow();
+    assert!(TIMEOUT_NS.contains(&c.now_ns), "now_ns = {}", c.now_ns);
+    assert!(c.spans.is_empty(), "IRQ stayed low: no SPI traffic");
+    assert_eq!(c.resets, 1);
+    assert!(!c.cs_low);
+}
+
+#[test]
+fn reset_times_out_when_reader_was_already_waiting() {
+    let (t, c) = nrg(silent_chip());
+    assert_eq!(read_while_reset(&t), Err(Error::Timeout));
+    let c = c.borrow();
+    assert!(TIMEOUT_NS.contains(&c.now_ns), "now_ns = {}", c.now_ns);
+    assert!(c.spans.is_empty());
+    assert!(c.idle_polls < 10, "the reader must leave wait_for_high through the reset signal");
+}
+
+#[test]
+fn reset_times_out_when_ll_only_gets_no_reply() {
+    let mut chip = booting_chip();
+    chip.responses.clear();
+    let (t, c) = nrg(chip);
+    block_on(t.write(&Reset::new())).unwrap();
+    assert_eq!(read_kind(&t), Err(Error::Timeout));
+    let c = c.borrow();
+    assert_eq!(wire(&c), LL_ONLY, "LL-only is sent once");
+    // 5 ms pulse + 100 us read guard + 1 us write gap + 1000 x 1 ms.
+    assert!((1_005_000_000..=1_005_200_000).contains(&c.now_ns), "now_ns = {}", c.now_ns);
+    assert_eq!(t.stats(), NO_STATS);
+}
+
+#[test]
+fn stuck_high_irq_during_reset_times_out() {
+    let chip = Chip { on_reset: vec![0x04], not_ready: u32::MAX, ..booting_chip() };
+    let (t, c) = nrg(chip);
+    block_on(t.write(&Reset::new())).unwrap();
+    assert_eq!(read_kind(&t), Err(Error::Timeout));
+    let c = c.borrow();
+    assert!(wire(&c).is_empty());
+    assert!(!c.cs_low);
+    // 5 ms + 1000 x (15 header tries x 50 us + 1 ms poll).
+    assert!((1_755_000_000..=1_756_000_000).contains(&c.now_ns), "now_ns = {}", c.now_ns);
+}
+
+#[test]
+fn timeout_then_reset_recovers() {
+    let (t, c) = nrg(silent_chip());
+    block_on(t.write(&Reset::new())).unwrap();
+    assert_eq!(read_kind(&t), Err(Error::Timeout));
+
+    {
+        let mut c = c.borrow_mut();
+        c.on_reset = BOOT_EVENT.to_vec();
+        c.responses.push((LL_ONLY.to_vec(), LL_ONLY_OK.to_vec()));
+    }
+    block_on(t.write(&Reset::new())).unwrap();
+    assert_eq!(read_kind(&t).unwrap().1, RESET_COMPLETE[1..]);
+    assert_eq!(wire(&c.borrow()), LL_ONLY);
+    assert_eq!(c.borrow().resets, 2);
+
+    c.borrow_mut().rx.extend(DISCONNECT);
+    assert_eq!(read_kind(&t).unwrap().1, DISCONNECT[1..]);
+
+    // The budget is full again for the next Reset.
+    c.borrow_mut().on_reset = vec![];
+    let t0 = c.borrow().now_ns;
+    block_on(t.write(&Reset::new())).unwrap();
+    assert_eq!(read_kind(&t), Err(Error::Timeout));
+    let dt = c.borrow().now_ns - t0;
+    assert!(TIMEOUT_NS.contains(&dt), "dt = {dt}");
+}
+
+#[test]
+fn reset_after_timeout_recovers_when_reader_waits_first() {
+    let (t, c) = nrg(silent_chip());
+    assert_eq!(read_while_reset(&t), Err(Error::Timeout));
+    c.borrow_mut().on_reset = BOOT_EVENT.to_vec();
+    assert_eq!(read_while_reset(&t).unwrap(), RESET_COMPLETE[1..]);
+    assert_eq!(c.borrow().resets, 2);
+}
+
+#[test]
+fn packet_before_boot_event_still_sends_ll_only() {
+    for read_chunk in [0, 4] {
+        let mut chip = booting_chip();
+        chip.on_reset = [&DISCONNECT[..], &BOOT_EVENT].concat();
+        chip.read_chunk = read_chunk;
+        let (t, c) = nrg(chip);
+        block_on(t.write(&Reset::new())).unwrap();
+        assert_eq!(read_kind(&t).unwrap().1, RESET_COMPLETE[1..], "read_chunk {read_chunk}");
+        assert_eq!(wire(&c.borrow()), LL_ONLY);
+        assert_eq!(t.stats(), Stats { reset_dropped: 1, ..NO_STATS });
+        assert_eq!(c.borrow().resets, 1);
+    }
+}
+
+#[test]
+fn packet_before_bad_boot_event_is_boot_error() {
+    let mut chip = booting_chip();
+    chip.on_reset = [&DISCONNECT[..], &boot_event(0x05)].concat();
+    let (t, c) = nrg(chip);
+    block_on(t.write(&Reset::new())).unwrap();
+    assert_eq!(read_kind(&t), Err(Error::Boot(0x05)));
+    assert!(wire(&c.borrow()).is_empty(), "no LL-only");
+    assert_eq!(t.stats().reset_dropped, 1);
+}
+
+#[test]
+fn failed_ll_only_write_ends_the_sequence_and_next_reset_recovers() {
+    let chip = Chip { room: 0, ..booting_chip() };
+    let (t, c) = nrg(chip);
+    assert_eq!(read_while_reset(&t), Err(Error::Timeout));
+    assert_eq!(c.borrow().resets, 1);
+    c.borrow_mut().room = 127;
+    assert_eq!(read_while_reset(&t).unwrap(), RESET_COMPLETE[1..], "no stale boot event or partial frame");
+    assert_eq!(c.borrow().resets, 2);
+}

@@ -3,8 +3,10 @@
 use core::cell::Cell;
 
 use bt_hci::transport::{PacketKind, PacketToController, PacketToHost, Transport, WithIndicator};
+use embassy_futures::select::{Either, select};
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::mutex::Mutex;
+use embassy_sync::signal::Signal;
 use embedded_hal::digital::{InputPin, OutputPin};
 use embedded_hal_async::delay::DelayNs;
 use embedded_hal_async::digital::Wait;
@@ -17,6 +19,12 @@ use crate::spi::{Link, wait_irq};
 const MAX_PACKET: usize = 259;
 /// RX holds one full packet plus the start of the next one.
 const RX_BUF: usize = 2 * MAX_PACKET;
+
+/// Time the intercepted Reset may take after the RESET pulse: boot event plus LL-only reply.
+/// Measured about 10 ms at 4 MHz SYSCLK and 1 MHz SPI; 1 s leaves a wide margin.
+const RESET_TIMEOUT_US: u32 = 1_000_000;
+/// Poll step while the reset sequence waits for IRQ.
+const POLL_US: u32 = 1_000;
 
 const OPCODE_RESET: u16 = 0x0C03;
 /// `ACI_HAL_WRITE_CONFIG_DATA` (OGF 0x3F, OCF 0x000C).
@@ -44,14 +52,22 @@ enum State {
     WaitLlOnly,
 }
 
+impl State {
+    /// HCI Reset was written and its reply is not out yet.
+    fn resetting(self) -> bool {
+        matches!(self, State::ResetPending | State::WaitBoot | State::WaitLlOnly)
+    }
+}
+
 /// Counters for odd chip behaviour.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Stats {
     /// Bytes dropped because they did not start a valid packet.
     pub dropped: u32,
-    /// Packets dropped during the reset sequence, including stale packets from before the reset
-    /// and a boot event that arrived before the first reset.
+    /// Packets dropped during the reset sequence, including stale packets from before the reset,
+    /// a boot event that arrived before the first reset, and one that came after a Reset that
+    /// timed out.
     pub reset_dropped: u32,
     /// Boot events the driver did not ask for. Each one ended `read()` with [`Error::Restarted`].
     pub unexpected_boots: u32,
@@ -77,6 +93,10 @@ struct Reader<IRQ> {
 /// Command Status UNKNOWN_CMD. trouble `security` stops its init on that, so the driver
 /// replies with Command Complete success. The chip makes no RPAs; trouble makes them in the host.
 ///
+/// If the chip sends no boot event or no LL-only reply about 1 s after the RESET pulse (up to about 3 s if IRQ is stuck high), `read()`
+/// returns [`Error::Timeout`] and the driver goes back to its start state. Send HCI Reset again
+/// to retry. The wait is not bounded if the chip keeps sending data that is not the boot event.
+///
 /// Call [`Transport::read`] from one task only (bt-hci `ExternalController` does this).
 // shortcut: NoopRawMutex = one executor only; make the mutex generic for multi-core users.
 pub struct BlueNrg<SPI, CS, IRQ, RST, D> {
@@ -84,6 +104,10 @@ pub struct BlueNrg<SPI, CS, IRQ, RST, D> {
     reader: Mutex<NoopRawMutex, Reader<IRQ>>,
     state: Cell<State>,
     stats: Cell<Stats>,
+    /// Time spent polling in the current reset sequence.
+    waited_us: Cell<u32>,
+    /// Wakes a reader that waits for IRQ when HCI Reset is written.
+    reset_written: Signal<NoopRawMutex, ()>,
 }
 
 impl<SPI, CS, IRQ, RST, D> BlueNrg<SPI, CS, IRQ, RST, D>
@@ -102,6 +126,8 @@ where
             reader: Mutex::new(Reader { irq, buf: [0; RX_BUF], len: 0 }),
             state: Cell::new(State::Idle),
             stats: Cell::new(Stats::default()),
+            waited_us: Cell::new(0),
+            reset_written: Signal::new(),
         }
     }
 
@@ -196,9 +222,35 @@ where
         r.len -= n;
     }
 
+    /// One poll step of the reset sequence. Takes the link for the sleep; a writer that waits for it
+    /// gets in only when the sequence ends, so no command can get in front of LL-only.
+    async fn idle(&self) -> Result<(), Error> {
+        self.link.lock().await.sleep_us(POLL_US).await;
+        let w = self.waited_us.get() + POLL_US;
+        self.waited_us.set(w);
+        if w >= RESET_TIMEOUT_US {
+            // Back to the start state: the next read() waits for IRQ or for a new HCI Reset.
+            self.state.set(State::Idle);
+            return Err(Error::Timeout);
+        }
+        Ok(())
+    }
+
     /// Reads one SPI frame into the RX buffer. Sends LL-only when the boot event arrived.
+    /// During the reset sequence the wait is bounded and ends with `Error::Timeout`.
     async fn fill(&self, r: &mut Reader<IRQ>) -> Result<(), Error> {
-        wait_irq(&mut r.irq).await?;
+        if self.state.get().resetting() {
+            // A chip that never boots or never answers LL-only must not hang read().
+            while !r.irq.is_high().map_err(|_| Error::Pin)? {
+                self.idle().await?;
+            }
+        } else {
+            match select(wait_irq(&mut r.irq), self.reset_written.wait()).await {
+                Either::First(res) => res?,
+                // HCI Reset was written while we waited: go round again, now with the bounded wait.
+                Either::Second(()) => return Ok(()),
+            }
+        }
         let mut link = self.link.lock().await;
         if self.state.get() == State::ResetPending {
             // Data from before the reset is stale.
@@ -206,16 +258,30 @@ where
             self.state.set(State::WaitBoot);
         }
         let len = r.len;
-        let n = link.read(&mut r.irq, &mut r.buf[len..]).await?;
-        r.len += n;
-        if self.state.get() == State::WaitBoot
-            && let Some(n) = self.frame_len(r)
-        {
-            let p = &r.buf[..n];
-            if boot_reason(p) == Some(0x01) {
-                // Must be the first command after reset, so send it with the bus still locked.
-                link.write(&LL_ONLY).await?;
+        let got = link.read(&mut r.irq, &mut r.buf[len..]).await?;
+        r.len += got;
+        if self.state.get() == State::WaitBoot {
+            // Drop packets in front of the boot event, or LL-only is never sent.
+            while let Some(n) = self.frame_len(r) {
+                match boot_reason(&r.buf[..n]) {
+                    Some(0x01) => {
+                        // Must be the first command after reset, so send it with the bus still locked.
+                        link.write(&LL_ONLY).await?;
+                        break;
+                    }
+                    // Another reason: next_packet reports Error::Boot.
+                    Some(_) => break,
+                    None => {
+                        self.count(|s| s.reset_dropped += 1);
+                        self.consume(r, n);
+                    }
+                }
             }
+        }
+        drop(link);
+        if got == 0 && self.state.get().resetting() {
+            // IRQ high but no data (stuck line): count it, or this loop never ends.
+            self.idle().await?;
         }
         Ok(())
     }
@@ -252,7 +318,14 @@ where
                 self.consume(&mut r, n);
                 return Ok(packet?);
             }
-            self.fill(&mut r).await?;
+            if let Err(e) = self.fill(&mut r).await {
+                // An error ends the reset sequence: back to the start state, with no stale bytes.
+                if self.state.get().resetting() || e == Error::Timeout {
+                    r.len = 0;
+                    self.state.set(State::Idle);
+                }
+                return Err(e);
+            }
         }
     }
 
@@ -264,7 +337,9 @@ where
         let mut link = self.link.lock().await;
         if buf[0] == PacketKind::Cmd as u8 && u16::from_le_bytes([buf[1], buf[2]]) == OPCODE_RESET {
             link.hard_reset().await?;
+            self.waited_us.set(0);
             self.state.set(State::ResetPending);
+            self.reset_written.signal(());
             return Ok(());
         }
         link.write(&buf[..n]).await

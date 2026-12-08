@@ -216,7 +216,9 @@ impl embedded_hal_async::digital::Wait for Irq {
 
 impl embedded_hal_async::delay::DelayNs for Delay {
     async fn delay_ns(&mut self, ns: u32) {
-        self.0.borrow_mut().now_ns += ns as u64;
+        let mut c = self.0.borrow_mut();
+        c.now_ns += ns as u64;
+        assert!(c.now_ns < 10_000_000_000, "virtual time ran past 10 s: a wait never ends");
     }
 }
 

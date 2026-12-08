@@ -26,7 +26,9 @@ pub enum Error {
     Spi,
     /// A GPIO pin returned an error.
     Pin,
-    /// The chip did not become ready in time.
+    /// The chip did not answer in time: a write found it not ready for 100 ms, or after HCI Reset no
+    /// boot event or LL-only reply came within about 1 s, up to about 3 s if IRQ is stuck high (chip dead, no power, or RESET/IRQ not
+    /// wired). Send HCI Reset again to retry; with trouble, rebuild the stack as for [`Error::Restarted`].
     Timeout,
     /// The chip booted with a reason other than normal start (UM1865 `EVT_BLUE_INITIALIZED`).
     Boot(u8),

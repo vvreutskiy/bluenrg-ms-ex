@@ -9,6 +9,7 @@ publish = false
 bluenrg-ms-ex = { path = "../..", features = ["defmt"] }
 bt-hci = { version = "0.10", features = ["defmt"] }
 embassy-futures = "0.1"
+embedded-hal = "1.0"
 embedded-io = "0.7"
 embedded-io-async = "0.7"
 static_cell = "2"
@@ -62,5 +63,10 @@ bench = false
 
 [[bin]]
 name = "config"
+test = false
+bench = false
+
+[[bin]]
+name = "timeout"
 test = false
 bench = false
