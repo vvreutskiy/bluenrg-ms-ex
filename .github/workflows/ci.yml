@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -36,3 +39,5 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --release --all-targets -- -D warnings
       - run: cargo clippy --release --all-targets --features security -- -D warnings
+      - run: cargo build --release
+      - run: cargo build --release --features security
