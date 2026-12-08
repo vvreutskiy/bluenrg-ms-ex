@@ -3,12 +3,14 @@
 //! Wrap [`BlueNrg`] in `bt_hci::controller::ExternalController` and give it to a
 //! host such as `trouble-host`. The driver runs the chip in link-layer-only mode,
 //! so the chip is a standard HCI controller.
+//! Vendor commands such as TX power are in [`aci`].
 #![no_std]
 
 use core::convert::Infallible;
 
 use bt_hci::ReadHciError;
 
+pub mod aci;
 pub mod spi;
 mod transport;
 

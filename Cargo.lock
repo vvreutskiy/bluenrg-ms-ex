@@ -102,6 +102,7 @@ name = "bluenrg-ms"
 version = "0.1.0"
 dependencies = [
  "bt-hci",
+ "bt-hci-transport",
  "critical-section",
  "defmt 1.2.0",
  "embassy-futures",
@@ -109,6 +110,7 @@ dependencies = [
  "embedded-hal 1.0.0",
  "embedded-hal-async",
  "embedded-io 0.7.1",
+ "embedded-io-async 0.7.0",
 ]
 
 [[package]]

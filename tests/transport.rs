@@ -1,10 +1,13 @@
 mod common;
 
 use bluenrg_ms::Error;
+use bluenrg_ms::aci::SetTxPowerLevel;
 use bt_hci::cmd::controller_baseband::Reset;
+use bt_hci::cmd::{Cmd, SyncCmd};
 use bt_hci::cmd::le::LeReadBufferSize;
 use bt_hci::controller::{ControllerCmdSync, ExternalController};
 use bt_hci::transport::Transport;
+use bt_hci::{FixedSizeValue, WriteHci};
 use bt_hci::{ControllerToHostPacket, controller::Controller};
 use common::*;
 use embassy_futures::{block_on, select::select};
@@ -13,6 +16,9 @@ const RESET: [u8; 4] = [0x01, 0x03, 0x0C, 0x00];
 const RESET_COMPLETE: [u8; 7] = [0x04, 0x0E, 0x04, 0x01, 0x03, 0x0C, 0x00];
 /// Disconnection Complete event: a normal event that must pass through.
 const DISCONNECT: [u8; 7] = [0x04, 0x05, 0x04, 0x00, 0x40, 0x00, 0x13];
+/// `from_dbm(-2)`: en_high_power 0, pa_level 5; and its Command Complete (status 0).
+const TX_MINUS2: [u8; 6] = [0x01, 0x0F, 0xFC, 0x02, 0x00, 0x05];
+const TX_OK: [u8; 7] = [0x04, 0x0E, 0x04, 0x01, 0x0F, 0xFC, 0x00];
 
 /// Reads one packet and returns its raw bytes (type byte first) via a re-serialisation-free path.
 fn read_kind(t: &TestNrg) -> Result<(u8, Vec<u8>), Error> {
@@ -116,14 +122,15 @@ fn unexpected_boot_is_counted_and_passed_up() {
     assert_eq!(t.stats().unexpected_boots, 1);
 }
 
-#[test]
-fn external_controller_exec_reset_and_read_buffer_size() {
-    let mut chip = booting_chip();
-    // LE Read Buffer Size reply: status 0, ACL length 27, 4 packets.
-    chip.responses.push((vec![0x01, 0x02, 0x20, 0x00], vec![0x04, 0x0E, 0x07, 0x01, 0x02, 0x20, 0x00, 0x1B, 0x00, 0x04]));
-    let (t, _c) = nrg(chip);
+/// Boots the mock with an intercepted Reset, then runs `cmd` through ExternalController.
+fn exec_after_reset<C>(chip: Chip, cmd: C) -> (C::Return, Shared)
+where
+    C: SyncCmd,
+    C::Return: FixedSizeValue,
+    ExternalController<TestNrg, 10>: ControllerCmdSync<C>,
+{
+    let (t, c) = nrg(chip);
     let ctrl: ExternalController<_, 10> = ExternalController::new(t);
-
     let rx_loop = async {
         loop {
             let mut buf = [0u8; 259];
@@ -131,13 +138,59 @@ fn external_controller_exec_reset_and_read_buffer_size() {
         }
     };
     let cmds = async {
-        ControllerCmdSync::exec(&ctrl, &Reset::new()).await.unwrap();
-        ControllerCmdSync::exec(&ctrl, &LeReadBufferSize::new()).await.unwrap()
+        ControllerCmdSync::<Reset>::exec(&ctrl, &Reset::new()).await.unwrap();
+        ControllerCmdSync::exec(&ctrl, &cmd).await.unwrap()
     };
-    let ret = match block_on(select(cmds, rx_loop)) {
-        embassy_futures::select::Either::First(r) => r,
+    match block_on(select(cmds, rx_loop)) {
+        embassy_futures::select::Either::First(r) => (r, c),
         embassy_futures::select::Either::Second(_) => unreachable!(),
-    };
+    }
+}
+
+#[test]
+fn external_controller_exec_reset_and_read_buffer_size() {
+    let mut chip = booting_chip();
+    // LE Read Buffer Size reply: status 0, ACL length 27, 4 packets.
+    chip.responses.push((vec![0x01, 0x02, 0x20, 0x00], vec![0x04, 0x0E, 0x07, 0x01, 0x02, 0x20, 0x00, 0x1B, 0x00, 0x04]));
+    let (ret, _c) = exec_after_reset(chip, LeReadBufferSize::new());
     assert_eq!({ ret.le_acl_data_packet_length }, 27);
     assert_eq!({ ret.total_num_le_acl_data_packets }, 4);
+}
+
+#[test]
+fn tx_power_from_dbm_picks_table_level() {
+    let p = |d| {
+        let c = SetTxPowerLevel::from_dbm(d);
+        (c.params().en_high_power, c.params().pa_level)
+    };
+    assert_eq!(p(8), (1, 7));
+    assert_eq!(p(127), (1, 7)); // clamp high
+    assert_eq!(p(5), (0, 7));
+    assert_eq!(p(4), (0, 6)); // rounds down to 2 dBm
+    assert_eq!(p(0), (0, 5));
+    assert_eq!(p(-2), (0, 5));
+    assert_eq!(p(-12), (1, 1)); // only the high-power pair gives -12
+    assert_eq!(p(-18), (0, 0));
+    assert_eq!(p(-128), (0, 0)); // clamp low
+    for d in i8::MIN..=i8::MAX {
+        let (h, pa) = p(d);
+        assert!(h <= 1 && pa <= 7, "{d} dBm gives a pair the chip rejects");
+    }
+}
+
+#[test]
+fn tx_power_command_bytes() {
+    let mut buf = [0u8; 5];
+    SetTxPowerLevel::from_dbm(8).write_hci(&mut buf[..]).unwrap();
+    assert_eq!(buf, [0x0F, 0xFC, 0x02, 0x01, 0x07]);
+}
+
+#[test]
+fn tx_power_exec_success_bytes_on_wire() {
+    let mut chip = booting_chip();
+    chip.responses.push((TX_MINUS2.to_vec(), TX_OK.to_vec()));
+    let ((), c) = exec_after_reset(chip, SetTxPowerLevel::from_dbm(-2));
+    let c = c.borrow();
+    let wire: Vec<u8> = c.spans.iter().filter(|s| s[0] == 0x0A).flat_map(|s| s[5..].to_vec()).collect();
+    assert_eq!(wire, [LL_ONLY.as_slice(), &TX_MINUS2].concat(), "LL-only, then TX power, no HCI Reset");
 }

@@ -4,6 +4,7 @@
 #![no_main]
 
 use bluenrg_ms::BlueNrg;
+use bluenrg_ms::aci::SetTxPowerLevel;
 use bt_hci::controller::ExternalController;
 use defmt::{info, warn};
 use embassy_executor::Spawner;
@@ -21,6 +22,15 @@ use {defmt_rtt as _, panic_probe as _};
 /// The test firmware exits after this time, so `probe-rs run` stops by itself.
 const RUN_SECS: u64 = 60;
 const NAME: &str = "bluenrg-ms";
+/// TX power in dBm, fixed at build time. Default -2, the level ST Cube uses. PowerShell:
+/// `$env:TX_DBM="8"; cargo run --release --bin peripheral`, then `Remove-Item Env:TX_DBM`.
+const TX_DBM: i8 = match option_env!("TX_DBM") {
+    Some(s) => match i8::from_str_radix(s, 10) {
+        Ok(v) => v,
+        Err(_) => panic!("TX_DBM must be an i8"),
+    },
+    None => -2,
+};
 
 bind_interrupts!(struct Irqs {
     EXTI9_5 => exti::InterruptHandler<interrupt::typelevel::EXTI9_5>;
@@ -69,6 +79,10 @@ async fn main(_spawner: Spawner) {
     .unwrap();
 
     let app = async {
+        if let Err(e) = stack.command(SetTxPowerLevel::from_dbm(TX_DBM)).await {
+            defmt::panic!("tx power: {}", defmt::Debug2Format(&e));
+        }
+        info!("tx power {} dBm set", TX_DBM);
         loop {
             let conn = match advertise(&mut peripheral, &server).await {
                 Ok(c) => c,

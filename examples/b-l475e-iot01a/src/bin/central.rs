@@ -7,6 +7,7 @@
 use core::cell::Cell;
 
 use bluenrg_ms::BlueNrg;
+use bluenrg_ms::aci::SetTxPowerLevel;
 use bt_hci::controller::ExternalController;
 use defmt::{error, info};
 use embassy_executor::Spawner;
@@ -21,6 +22,7 @@ use trouble_host::prelude::*;
 use {defmt_rtt as _, panic_probe as _};
 
 const TIMEOUT_SECS: u64 = 60;
+const TX_DBM: i8 = -2;
 const SCAN_SECS: u64 = 5;
 const READS: usize = 3;
 const NOTIFICATIONS: usize = 2;
@@ -84,6 +86,10 @@ async fn main(_spawner: Spawner) {
         }
     };
     let app = async {
+        if let Err(e) = stack.command(SetTxPowerLevel::from_dbm(TX_DBM)).await {
+            defmt::panic!("tx power: {}", defmt::Debug2Format(&e));
+        }
+        info!("tx power {} dBm set", TX_DBM);
         // 1. Scan.
         {
             let mut scanner = Scanner::new(&mut central);
