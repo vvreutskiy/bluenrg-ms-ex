@@ -1,5 +1,6 @@
 //! M5 check: trouble central. Scans for `SCAN_SECS`, then connects to the trouble
-//! `ble_bas_peripheral` example (nRF52840-DK), reads the battery level, waits for
+//! `ble_bas_peripheral` example (nRF52840-DK). With `--features security` it pairs first (LESC Just
+//! Works) and the peer is `ble_bas_peripheral_sec` (same address). It reads the battery level, waits for
 //! notifications, disconnects and exits. Exit code 0 = pass, 1 = fail or timeout.
 #![no_std]
 #![no_main]
@@ -17,7 +18,7 @@ use embassy_stm32::gpio::{Level, Output, Pull, Speed};
 use embassy_stm32::spi::{self, Spi};
 use embassy_stm32::time::Hertz;
 use embassy_stm32::{bind_interrupts, dma, interrupt, peripherals};
-use embassy_time::{Delay, Duration, Timer};
+use embassy_time::{Delay, Duration, Instant, Timer};
 use trouble_host::prelude::*;
 use {defmt_rtt as _, panic_probe as _};
 
@@ -75,7 +76,10 @@ async fn main(_spawner: Spawner) {
     info!("address {}", address);
 
     let mut resources: HostResources<DefaultPacketPool, 1, 3> = HostResources::new();
+    let t0 = Instant::now();
     let stack = trouble_host::new(controller, &mut resources).set_random_address(address).build();
+    // With `security`, `new()` makes the first P-256 key pair in software, so this is its time.
+    info!("[host] new+build took {} ms (security: {})", t0.elapsed().as_millis(), cfg!(feature = "security"));
     let mut runner = stack.runner();
     let mut central = stack.central();
     let reports = Reports::default();
@@ -120,6 +124,35 @@ async fn main(_spawner: Spawner) {
             Err(e) => defmt::panic!("connect: {}", defmt::Debug2Format(&e)),
         };
         info!("[central] connected");
+
+        // Pair (LESC Just Works); the peer's level characteristic needs an encrypted link.
+        #[cfg(feature = "security")]
+        {
+            let t = Instant::now();
+            if let Err(e) = conn.request_security() {
+                defmt::panic!("request_security: {}", defmt::Debug2Format(&e));
+            }
+            loop {
+                match conn.next().await {
+                    ConnectionEvent::PairingComplete { security_level, .. } => {
+                        info!("[sec] pairing complete: {} in {} ms", security_level, t.elapsed().as_millis());
+                        if security_level < SecurityLevel::Encrypted {
+                            return false;
+                        }
+                        break;
+                    }
+                    ConnectionEvent::PairingFailed(e) => {
+                        error!("[sec] pairing failed: {}", defmt::Debug2Format(&e));
+                        return false;
+                    }
+                    ConnectionEvent::Disconnected { reason } => {
+                        error!("[sec] disconnected during pairing: {}", defmt::Debug2Format(&reason));
+                        return false;
+                    }
+                    _ => {}
+                }
+            }
+        }
         let client = match GattClient::<_, DefaultPacketPool, 10>::new(&stack, &conn).await {
             Ok(c) => c,
             Err(e) => defmt::panic!("gatt client: {}", defmt::Debug2Format(&e)),

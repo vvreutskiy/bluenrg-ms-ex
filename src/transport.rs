@@ -26,6 +26,11 @@ const OPCODE_WRITE_CONFIG: u16 = 0xFC0C;
 const LL_ONLY: [u8; 7] = [0x01, 0x0C, 0xFC, 0x03, 0x2C, 0x01, 0x01];
 /// Command Complete for HCI Reset, status success. Sent to the host after the LL-only setup.
 const RESET_COMPLETE: [u8; 7] = [0x04, 0x0E, 0x04, 0x01, 0x03, 0x0C, 0x00];
+/// Command Status the chip sends for `LE Set Resolvable Private Address Timeout` (0x202E): status
+/// "Unknown HCI Command". Not in UM1865 table 2: the chip has no controller privacy.
+const RPA_TIMEOUT_UNKNOWN: [u8; 7] = [0x04, 0x0F, 0x04, 0x01, 0x01, 0x2E, 0x20];
+/// The Command Complete (status success) the host gets instead. Same length, so no buffer shift.
+const RPA_TIMEOUT_OK: [u8; 7] = [0x04, 0x0E, 0x04, 0x01, 0x2E, 0x20, 0x00];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum State {
@@ -67,6 +72,10 @@ struct Reader<IRQ> {
 /// A chip restart that the host did not ask for ends `read()` with [`Error::Restarted`];
 /// send HCI Reset again to recover. Before the first HCI Reset, boot events are dropped
 /// (counted in `reset_dropped`) and no restart is reported.
+///
+/// The chip does not know LeSetResolvablePrivateAddrTimeout (`0x202E`) and answers with
+/// Command Status UNKNOWN_CMD. trouble `security` stops its init on that, so the driver
+/// replies with Command Complete success. The chip makes no RPAs; trouble makes them in the host.
 ///
 /// Call [`Transport::read`] from one task only (bt-hci `ExternalController` does this).
 // shortcut: NoopRawMutex = one executor only; make the mutex generic for multi-core users.
@@ -120,6 +129,12 @@ where
                     r.len = 0;
                     self.state.set(State::Ready);
                     return Err(Error::Restarted(reason));
+                }
+                (State::Idle | State::Ready, None) if p == RPA_TIMEOUT_UNKNOWN => {
+                    // trouble-host 0.8 `security` init aborts on this error. The chip makes no RPAs,
+                    // so the timeout has nothing to act on: report success.
+                    r.buf[..RPA_TIMEOUT_OK.len()].copy_from_slice(&RPA_TIMEOUT_OK);
+                    true
                 }
                 (State::Idle | State::Ready, None) => true,
                 (State::WaitBoot, Some(reason)) => {

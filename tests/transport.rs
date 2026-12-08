@@ -4,7 +4,8 @@ use bluenrg_ms::{Error, Stats};
 use bluenrg_ms::aci::SetTxPowerLevel;
 use bt_hci::cmd::controller_baseband::Reset;
 use bt_hci::cmd::{Cmd, SyncCmd};
-use bt_hci::cmd::le::LeReadBufferSize;
+use bt_hci::cmd::le::{LeReadBufferSize, LeSetResolvablePrivateAddrTimeout};
+use bt_hci::param::Duration;
 use bt_hci::controller::{ControllerCmdSync, ExternalController};
 use bt_hci::transport::Transport;
 use bt_hci::{FixedSizeValue, WriteHci};
@@ -279,4 +280,49 @@ fn tx_power_exec_success_bytes_on_wire() {
     let ((), c) = exec_after_reset(chip, SetTxPowerLevel::from_dbm(-2));
     let c = c.borrow();
     assert_eq!(wire(&c), [LL_ONLY.as_slice(), &TX_MINUS2].concat(), "LL-only, then TX power, no HCI Reset");
+}
+
+/// trouble `security` init: LE Set RPA Timeout 900 s, and the chip's UNKNOWN_CMD Command Status.
+const RPA_TIMEOUT_900: [u8; 6] = [0x01, 0x2E, 0x20, 0x02, 0x84, 0x03];
+const RPA_TIMEOUT_UNKNOWN: [u8; 7] = [0x04, 0x0F, 0x04, 0x01, 0x01, 0x2E, 0x20];
+const RPA_TIMEOUT_OK: [u8; 6] = [0x0E, 0x04, 0x01, 0x2E, 0x20, 0x00];
+
+#[test]
+fn rpa_timeout_unknown_cmd_is_reported_as_success() {
+    let mut chip = booting_chip();
+    chip.responses.push((RPA_TIMEOUT_900.to_vec(), RPA_TIMEOUT_UNKNOWN.to_vec()));
+    let ((), c) = exec_after_reset(chip, LeSetResolvablePrivateAddrTimeout::new(Duration::from_secs(900)));
+    assert_eq!(wire(&c.borrow()), [LL_ONLY.as_slice(), &RPA_TIMEOUT_900].concat(), "command goes to the chip unchanged");
+}
+
+#[test]
+fn rpa_timeout_rewrite_keeps_the_following_packet() {
+    let (t, c) = nrg(booting_chip());
+    block_on(t.write(&Reset::new())).unwrap();
+    assert_eq!(read_kind(&t).unwrap().1, RESET_COMPLETE[1..]);
+    c.borrow_mut().rx.extend([RPA_TIMEOUT_UNKNOWN.as_slice(), &DISCONNECT].concat());
+    assert_eq!(read_kind(&t), Ok((0x04, RPA_TIMEOUT_OK.to_vec())));
+    assert_eq!(read_kind(&t).unwrap().1, DISCONNECT[1..]);
+}
+
+#[test]
+fn rpa_timeout_other_replies_pass_through() {
+    // Command Status with another status, and the same opcode as Command Complete, stay as sent.
+    for p in [[0x04, 0x0F, 0x04, 0x12, 0x01, 0x2E, 0x20], [0x04, 0x0E, 0x04, 0x01, 0x2E, 0x20, 0x01]] {
+        let (t, c) = nrg(booting_chip());
+        block_on(t.write(&Reset::new())).unwrap();
+        assert_eq!(read_kind(&t).unwrap().1, RESET_COMPLETE[1..]);
+        c.borrow_mut().rx.extend(p);
+        assert_eq!(read_kind(&t), Ok((0x04, p[1..].to_vec())));
+    }
+}
+
+#[test]
+fn unknown_cmd_for_other_opcode_passes_through() {
+    // SetEventMaskPage2: trouble accepts only UNKNOWN_CMD here, so it must stay 01.
+    let (t, c) = nrg(booting_chip());
+    block_on(t.write(&Reset::new())).unwrap();
+    assert_eq!(read_kind(&t).unwrap().1, RESET_COMPLETE[1..]);
+    c.borrow_mut().rx.extend([0x04, 0x0F, 0x04, 0x01, 0x01, 0x63, 0x0C]);
+    assert_eq!(read_kind(&t), Ok((0x04, vec![0x0F, 0x04, 0x01, 0x01, 0x63, 0x0C])));
 }

@@ -1,7 +1,8 @@
 //! Config-data diagnostic (PLAN "Later 3"): reads the static random address (0x80) after pin
 //! resets and tests whether writing mode 0x2D lets LeCreateConn work while scanning (M5).
 //! Sends raw commands, so a reply of any length is logged and never panics. Never sends
-//! ACI_GATT_INIT or ACI_GAP_INIT (they write ER/IR to chip flash). Exit 0 = every step got a reply.
+//! ACI_GATT_INIT or ACI_GAP_INIT (they write ER/IR to chip flash).
+//! E4 logs the raw LeRand (x2) and 0x202E replies. Exit 0 = every step got a reply.
 #![no_std]
 #![no_main]
 
@@ -39,6 +40,9 @@ const CREATE_CONN: &[u8] = &[
     0x00, 0xC8, 0x00, 0x00, 0x00, 0x00, 0x00,
 ];
 const CREATE_CANCEL: &[u8] = &[0x01, 0x0E, 0x20, 0x00];
+/// trouble `security` init commands: LE Rand, LE Set RPA Timeout 900 s (0x0384).
+const LE_RAND: &[u8] = &[0x01, 0x18, 0x20, 0x00];
+const RPA_TIMEOUT: &[u8] = &[0x01, 0x2E, 0x20, 0x02, 0x84, 0x03];
 
 /// A command with its `01` type byte; the driver adds the type byte again via `WithIndicator`.
 struct Raw<'a>(&'a [u8]);
@@ -211,6 +215,14 @@ async fn run<T: Transport>(t: &T, ok: &mut bool) {
         && let Some(r) = cmd(t, ok, "READ_00", READ_00, 1).await
     {
         info!("E1 pub {=[u8]:02x}", r.bytes());
+    }
+
+    // E4 (security plan phase 0): raw replies to trouble's `security` init commands. LeRand runs
+    // twice so the reader can check the two values differ.
+    if reset(t, ok, "E4").await {
+        cmd(t, ok, "LE_RAND", LE_RAND, 1).await;
+        cmd(t, ok, "LE_RAND", LE_RAND, 1).await;
+        cmd(t, ok, "RPA_TIMEOUT", RPA_TIMEOUT, 1).await;
     }
 }
 
