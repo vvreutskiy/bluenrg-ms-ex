@@ -100,7 +100,9 @@ async fn main(_spawner: Spawner) {
     select(join(ble, app), Timer::after_secs(RUN_SECS)).await;
     info!("peripheral test done after {} s", RUN_SECS);
     cortex_m_semihosting::debug::exit(cortex_m_semihosting::debug::EXIT_SUCCESS);
-    loop {}
+    loop {
+        cortex_m::asm::wfi();
+    }
 }
 
 async fn advertise<'v, 's, C: Controller>(

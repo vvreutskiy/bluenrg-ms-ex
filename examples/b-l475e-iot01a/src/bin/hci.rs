@@ -125,5 +125,7 @@ async fn main(_spawner: Spawner) {
     info!("hci test done, ok = {}", ok);
     use cortex_m_semihosting::debug::{EXIT_FAILURE, EXIT_SUCCESS, exit};
     exit(if ok { EXIT_SUCCESS } else { EXIT_FAILURE });
-    loop {}
+    loop {
+        cortex_m::asm::wfi();
+    }
 }

@@ -184,13 +184,13 @@ where
         let len = r.len;
         let n = link.read(&mut r.irq, &mut r.buf[len..]).await?;
         r.len += n;
-        if self.state.get() == State::WaitBoot {
-            if let Some(n) = self.frame_len(r) {
-                let p = &r.buf[..n];
-                if p.len() >= 6 && p[1] == 0xFF && p[3..5] == [0x01, 0x00] && p[5] == 0x01 {
-                    // Must be the first command after reset, so send it with the bus still locked.
-                    link.write(&LL_ONLY).await?;
-                }
+        if self.state.get() == State::WaitBoot
+            && let Some(n) = self.frame_len(r)
+        {
+            let p = &r.buf[..n];
+            if p.len() >= 6 && p[1] == 0xFF && p[3..5] == [0x01, 0x00] && p[5] == 0x01 {
+                // Must be the first command after reset, so send it with the bus still locked.
+                link.write(&LL_ONLY).await?;
             }
         }
         Ok(())

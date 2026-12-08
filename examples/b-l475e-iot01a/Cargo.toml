@@ -20,3 +20,30 @@ panic-probe = { version = "1.0", features = ["print-defmt"] }
 cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
 cortex-m-rt = "0.7"
 cortex-m-semihosting = "0.6"
+
+# no_std target: no `test` crate, so IDE --all-targets checks must skip test/bench.
+
+[[bin]]
+name = "blinky"
+test = false
+bench = false
+
+[[bin]]
+name = "boot"
+test = false
+bench = false
+
+[[bin]]
+name = "hci"
+test = false
+bench = false
+
+[[bin]]
+name = "peripheral"
+test = false
+bench = false
+
+[[bin]]
+name = "central"
+test = false
+bench = false

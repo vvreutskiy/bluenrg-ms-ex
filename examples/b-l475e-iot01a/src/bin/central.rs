@@ -173,5 +173,7 @@ async fn main(_spawner: Spawner) {
         error!("central test FAIL");
         cortex_m_semihosting::debug::exit(cortex_m_semihosting::debug::EXIT_FAILURE);
     }
-    loop {}
+    loop {
+        cortex_m::asm::wfi();
+    }
 }
