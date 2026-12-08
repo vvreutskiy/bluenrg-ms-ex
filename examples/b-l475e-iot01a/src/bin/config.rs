@@ -2,7 +2,8 @@
 //! resets and tests whether writing mode 0x2D lets LeCreateConn work while scanning.
 //! Sends raw commands, so a reply of any length is logged and never panics. Never sends
 //! ACI_GATT_INIT or ACI_GAP_INIT (they write ER/IR to chip flash).
-//! E4 logs the raw LeRand (x2) and 0x202E replies. Exit 0 = every step got a reply.
+//! E4 logs the raw LeRand (x2) and 0x202E replies. E5 logs the replies to the resolving-list
+//! commands, as the driver hands them to the host. Exit 0 = every step got a reply.
 #![no_std]
 #![no_main]
 
@@ -43,6 +44,17 @@ const CREATE_CANCEL: &[u8] = &[0x01, 0x0E, 0x20, 0x00];
 /// trouble `security` init commands: LE Rand, LE Set RPA Timeout 900 s (0x0384).
 const LE_RAND: &[u8] = &[0x01, 0x18, 0x20, 0x00];
 const RPA_TIMEOUT: &[u8] = &[0x01, 0x2E, 0x20, 0x02, 0x84, 0x03];
+/// Resolving-list commands trouble `security` sends for a bond with an IRK. Peer = random FF:E4:05:28:8F:FF.
+const ADDR_RES_OFF: &[u8] = &[0x01, 0x2D, 0x20, 0x01, 0x00];
+const ADDR_RES_ON: &[u8] = &[0x01, 0x2D, 0x20, 0x01, 0x01];
+const CLEAR_RL: &[u8] = &[0x01, 0x29, 0x20, 0x00];
+/// Peer IRK 16 x 0x11, local IRK 16 x 0x00.
+const ADD_RL: &[u8] = &[
+    0x01, 0x27, 0x20, 0x27, 0x01, 0xFF, 0x8F, 0x28, 0x05, 0xE4, 0xFF, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+    0x11, 0x11, 0x11, 0x11, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+const REMOVE_RL: &[u8] = &[0x01, 0x28, 0x20, 0x07, 0x01, 0xFF, 0x8F, 0x28, 0x05, 0xE4, 0xFF];
+const PRIVACY_MODE: &[u8] = &[0x01, 0x4E, 0x20, 0x08, 0x01, 0xFF, 0x8F, 0x28, 0x05, 0xE4, 0xFF, 0x01];
 
 /// A command with its `01` type byte; the driver adds the type byte again via `WithIndicator`.
 struct Raw<'a>(&'a [u8]);
@@ -223,6 +235,22 @@ async fn run<T: Transport>(t: &T, ok: &mut bool) {
         cmd(t, ok, "LE_RAND", LE_RAND, 1).await;
         cmd(t, ok, "LE_RAND", LE_RAND, 1).await;
         cmd(t, ok, "RPA_TIMEOUT", RPA_TIMEOUT, 1).await;
+    }
+
+    // E5: replies to the resolving-list commands.
+    if reset(t, ok, "E5").await {
+        for (name, c) in [
+            ("ADDR_RES_OFF", ADDR_RES_OFF),
+            ("CLEAR_RL", CLEAR_RL),
+            ("ADD_RL", ADD_RL),
+            ("REMOVE_RL", REMOVE_RL),
+            ("PRIVACY_MODE", PRIVACY_MODE),
+            ("ADDR_RES_ON", ADDR_RES_ON),
+        ] {
+            if let Some(r) = cmd(t, ok, name, c, 1).await {
+                info!("E5 {=str} {=[u8]:02x}", name, r.bytes());
+            }
+        }
     }
 }
 

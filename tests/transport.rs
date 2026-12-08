@@ -4,7 +4,7 @@ use bluenrg_ms_ex::{Error, Stats};
 use bluenrg_ms_ex::aci::SetTxPowerLevel;
 use bt_hci::cmd::controller_baseband::Reset;
 use bt_hci::cmd::{Cmd, SyncCmd};
-use bt_hci::cmd::le::{LeReadBufferSize, LeSetResolvablePrivateAddrTimeout};
+use bt_hci::cmd::le::{LeClearResolvingList, LeReadBufferSize, LeSetResolvablePrivateAddrTimeout};
 use bt_hci::param::Duration;
 use bt_hci::controller::{ControllerCmdSync, ExternalController};
 use bt_hci::transport::Transport;
@@ -285,7 +285,6 @@ fn tx_power_exec_success_bytes_on_wire() {
 /// trouble `security` init: LE Set RPA Timeout 900 s, and the chip's UNKNOWN_CMD Command Status.
 const RPA_TIMEOUT_900: [u8; 6] = [0x01, 0x2E, 0x20, 0x02, 0x84, 0x03];
 const RPA_TIMEOUT_UNKNOWN: [u8; 7] = [0x04, 0x0F, 0x04, 0x01, 0x01, 0x2E, 0x20];
-const RPA_TIMEOUT_OK: [u8; 6] = [0x0E, 0x04, 0x01, 0x2E, 0x20, 0x00];
 
 #[test]
 fn rpa_timeout_unknown_cmd_is_reported_as_success() {
@@ -296,13 +295,35 @@ fn rpa_timeout_unknown_cmd_is_reported_as_success() {
 }
 
 #[test]
-fn rpa_timeout_rewrite_keeps_the_following_packet() {
-    let (t, c) = nrg(booting_chip());
-    block_on(t.write(&Reset::new())).unwrap();
-    assert_eq!(read_kind(&t).unwrap().1, RESET_COMPLETE[1..]);
-    c.borrow_mut().rx.extend([RPA_TIMEOUT_UNKNOWN.as_slice(), &DISCONNECT].concat());
-    assert_eq!(read_kind(&t), Ok((0x04, RPA_TIMEOUT_OK.to_vec())));
-    assert_eq!(read_kind(&t).unwrap().1, DISCONNECT[1..]);
+fn clear_resolving_list_unknown_cmd_is_reported_as_success() {
+    let mut chip = booting_chip();
+    chip.responses.push((vec![0x01, 0x29, 0x20, 0x00], vec![0x04, 0x0F, 0x04, 0x01, 0x01, 0x29, 0x20]));
+    let ((), c) = exec_after_reset(chip, LeClearResolvingList::new());
+    assert_eq!(wire(&c.borrow()), [LL_ONLY.as_slice(), &[0x01, 0x29, 0x20, 0x00]].concat(), "command goes to the chip unchanged");
+}
+
+#[test]
+fn fake_ok_rewrite_reads_as_command_complete() {
+    for ocf in [0x2E, 0x2D, 0x29] {
+        let (t, c) = nrg(booting_chip());
+        block_on(t.write(&Reset::new())).unwrap();
+        assert_eq!(read_kind(&t).unwrap().1, RESET_COMPLETE[1..]);
+        c.borrow_mut().rx.extend([[0x04, 0x0F, 0x04, 0x01, 0x01, ocf, 0x20].as_slice(), &DISCONNECT].concat());
+        assert_eq!(read_kind(&t), Ok((0x04, vec![0x0E, 0x04, 0x01, ocf, 0x20, 0x00])));
+        assert_eq!(read_kind(&t).unwrap().1, DISCONNECT[1..]);
+    }
+}
+
+#[test]
+fn unknown_cmd_for_warn_only_le_opcodes_passes_through() {
+    // Add/Remove resolving list and Set Privacy Mode: trouble only warns, so they stay as sent.
+    for ocf in [0x27, 0x28, 0x4E] {
+        let (t, c) = nrg(booting_chip());
+        block_on(t.write(&Reset::new())).unwrap();
+        assert_eq!(read_kind(&t).unwrap().1, RESET_COMPLETE[1..]);
+        c.borrow_mut().rx.extend([0x04, 0x0F, 0x04, 0x01, 0x01, ocf, 0x20]);
+        assert_eq!(read_kind(&t), Ok((0x04, vec![0x0F, 0x04, 0x01, 0x01, ocf, 0x20])));
+    }
 }
 
 #[test]

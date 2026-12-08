@@ -22,6 +22,8 @@ were Windows (bleak) and an nRF52840-DK with the trouble examples.
 | TX power (`aci::SetTxPowerLevel`) | 22 dB RSSI drop from 8 dBm to -18 dBm |
 | Run-time chip restart reported as `Error::Restarted` | 3/3 runs, the rebuilt stack advertises again |
 | LE Secure Connections pairing as central (Just Works) | 3/3 runs, encrypted reads |
+| LE Secure Connections pairing as peripheral (Just Works) | 3/3 runs: paired in about 3.1 s, encrypted read and subscribe |
+| Bonding as peripheral (bond kept in RAM) | 3/3 runs: bonded in about 3.3 s; the reconnect is encrypted with the bond in about 0.3 s, no new pairing |
 | Reset timeout when the chip does not boot (`Error::Timeout`), then recovery | 3/3 runs: timeout after 1149 ms, the next Reset works in 16 ms |
 
 ## Usage
@@ -75,6 +77,7 @@ semihosting exit code: 0 is a pass, 1 is a fail.
 | `boot` | Resets the chip 3 times and logs the boot event. |
 | `hci` | Runs the trouble init commands and logs each result. |
 | `peripheral` | Battery Service peripheral "bluenrg-ms". `TX_DBM` at build time sets the TX power. |
+| `peripheral_sec` | Needs `--features security`. Battery Service with an encrypted level, at the address that trouble `ble_bas_central_sec` connects to. Passes when the peer pairs, reads and subscribes. Built with `BOND=1`: bondable, at the address that trouble `ble_bas_central_bonding` connects to; passes when the second connection reuses the bond. For the test, we erased the nRF bond before connection 1 and set its QSPI flash to single-line reads (the quad reads gave `Corrupted` on our DK). |
 | `central` | Scans, connects to trouble `ble_bas_peripheral`, reads and subscribes. With `--features security` it pairs first. |
 | `restart` | Resets the chip behind the driver, then rebuilds the stack. |
 | `timeout` | Holds RESET low so HCI Reset times out, then checks that a second Reset works. |
@@ -110,11 +113,12 @@ The host tests use a scripted mock of the chip. They check the exact bytes on th
   and IRQ wiring, then rebuild the stack and send HCI Reset again. A chip that keeps sending other
   data in that time is not bounded.
 - The chip gives 27-byte ACL packets and 1 ACL buffer, so throughput is low.
-- The chip does not know `LeSetResolvablePrivateAddrTimeout` (0x202E). The driver answers it with
-  success, because trouble `security` stops its init on the error. The chip makes no RPAs.
+- The chip does not know the controller privacy commands 0x202E, 0x202D and 0x2029. The driver answers
+  them with success, because trouble `security` stops on the error. The chip has no resolving list;
+  trouble resolves addresses in the host.
 - The chip rejects `LeCreateConn` while a scan is on. Wait about 200 ms after a scan ends
   (see `central.rs`).
-- Bonding and pairing as peripheral are not tested.
+- Bonds are kept in RAM only. They are lost at reset. The examples do not store them in flash.
 
 ## How this code was made
 

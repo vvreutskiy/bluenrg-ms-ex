@@ -70,3 +70,9 @@ bench = false
 name = "timeout"
 test = false
 bench = false
+
+[[bin]]
+name = "peripheral_sec"
+required-features = ["security"]
+test = false
+bench = false
