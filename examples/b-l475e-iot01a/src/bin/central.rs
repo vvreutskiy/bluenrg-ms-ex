@@ -1,4 +1,4 @@
-//! M5 check: trouble central. Scans for `SCAN_SECS`, then connects to the trouble
+//! Central check: trouble central. Scans for `SCAN_SECS`, then connects to the trouble
 //! `ble_bas_peripheral` example (nRF52840-DK). With `--features security` it pairs first (LESC Just
 //! Works) and the peer is `ble_bas_peripheral_sec` (same address). It reads the battery level, waits for
 //! notifications, disconnects and exits. Exit code 0 = pass, 1 = fail or timeout.
@@ -7,8 +7,8 @@
 
 use core::cell::Cell;
 
-use bluenrg_ms::BlueNrg;
-use bluenrg_ms::aci::SetTxPowerLevel;
+use bluenrg_ms_ex::BlueNrg;
+use bluenrg_ms_ex::aci::SetTxPowerLevel;
 use bt_hci::controller::ExternalController;
 use defmt::{error, info};
 use embassy_executor::Spawner;

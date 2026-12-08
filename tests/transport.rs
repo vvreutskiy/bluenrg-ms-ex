@@ -1,7 +1,7 @@
 mod common;
 
-use bluenrg_ms::{Error, Stats};
-use bluenrg_ms::aci::SetTxPowerLevel;
+use bluenrg_ms_ex::{Error, Stats};
+use bluenrg_ms_ex::aci::SetTxPowerLevel;
 use bt_hci::cmd::controller_baseband::Reset;
 use bt_hci::cmd::{Cmd, SyncCmd};
 use bt_hci::cmd::le::{LeReadBufferSize, LeSetResolvablePrivateAddrTimeout};

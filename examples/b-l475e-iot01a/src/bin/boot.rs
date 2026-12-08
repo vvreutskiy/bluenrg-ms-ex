@@ -1,9 +1,9 @@
-//! M1 check: reset the BlueNRG-MS 3 times and log the first frame after each reset.
+//! Boot check: reset the BlueNRG-MS 3 times and log the first frame after each reset.
 //! Expect `04 FF 03 01 00 01` (EVT_BLUE_INITIALIZED, reason 1 = normal start).
 #![no_std]
 #![no_main]
 
-use bluenrg_ms::spi::Link;
+use bluenrg_ms_ex::spi::Link;
 use defmt::{error, info};
 use embassy_executor::Spawner;
 use embassy_stm32::exti::{self, ExtiInput};
@@ -39,7 +39,7 @@ async fn main(_spawner: Spawner) {
     let mut ok = true;
     for run in 0..3 {
         link.hard_reset().await.unwrap();
-        match with_timeout(Duration::from_secs(1), bluenrg_ms::spi::wait_irq(&mut irq)).await {
+        match with_timeout(Duration::from_secs(1), bluenrg_ms_ex::spi::wait_irq(&mut irq)).await {
             Err(_) => {
                 error!("run {}: no IRQ within 1 s after reset", run);
                 ok = false;

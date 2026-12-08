@@ -50,7 +50,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 name = "b-l475e-iot01a"
 version = "0.1.0"
 dependencies = [
- "bluenrg-ms",
+ "bluenrg-ms-ex",
  "bt-hci",
  "cortex-m",
  "cortex-m-rt",
@@ -126,7 +126,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "bluenrg-ms"
+name = "bluenrg-ms-ex"
 version = "0.1.0"
 dependencies = [
  "bt-hci",

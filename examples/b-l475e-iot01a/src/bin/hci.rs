@@ -1,8 +1,8 @@
-//! M2 check: run trouble's init commands through `ExternalController` and log each result.
+//! HCI check: run trouble's init commands through `ExternalController` and log each result.
 #![no_std]
 #![no_main]
 
-use bluenrg_ms::BlueNrg;
+use bluenrg_ms_ex::BlueNrg;
 use bt_hci::cmd::controller_baseband::{HostBufferSize, Reset, SetEventMask, SetEventMaskPage2};
 use bt_hci::cmd::info::{ReadBdAddr, ReadLocalVersionInformation};
 use bt_hci::cmd::le::{LeReadBufferSize, LeReadFilterAcceptListSize, LeSetEventMask};

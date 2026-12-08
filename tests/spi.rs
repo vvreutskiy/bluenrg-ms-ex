@@ -1,6 +1,6 @@
 mod common;
 
-use bluenrg_ms::Error;
+use bluenrg_ms_ex::Error;
 use common::{Chip, link};
 use embassy_futures::block_on;
 

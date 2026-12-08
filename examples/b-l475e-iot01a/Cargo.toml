@@ -6,7 +6,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
-bluenrg-ms = { path = "../..", features = ["defmt"] }
+bluenrg-ms-ex = { path = "../..", features = ["defmt"] }
 bt-hci = { version = "0.10", features = ["defmt"] }
 embassy-futures = "0.1"
 embedded-io = "0.7"

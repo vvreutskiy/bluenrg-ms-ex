@@ -1,4 +1,4 @@
-//! Run-time restart check (PLAN "Later 2"). Two rounds, each with a fresh trouble stack.
+//! Run-time restart check. Two rounds, each with a fresh trouble stack.
 //! Round 0 advertises as "bluenrg-ms", then pulses RESET behind the driver's back: `run()` must
 //! end with `Controller(Restarted(1))`. Round 1 rebuilds the stack and advertises as "bluenrg-r1"
 //! for 25 s: this proves HCI Reset brought LL-only back. Check it with
@@ -7,7 +7,7 @@
 #![no_std]
 #![no_main]
 
-use bluenrg_ms::BlueNrg;
+use bluenrg_ms_ex::BlueNrg;
 use bt_hci::controller::ExternalController;
 use defmt::{error, info};
 use embassy_executor::Spawner;
@@ -102,7 +102,7 @@ async fn run_round(p: &mut Peripherals, resources: &mut HostResources<DefaultPac
     };
     // A timeout covers an async hang in run() or in the app.
     match with_timeout(Duration::from_secs(ADV_SECS[round] + 10), select(runner.run(), app)).await {
-        Ok(Either::First(Err(BleHostError::Controller(bluenrg_ms::Error::Restarted(r))))) if round == 0 && r == 1 && pulsed.get() => {
+        Ok(Either::First(Err(BleHostError::Controller(bluenrg_ms_ex::Error::Restarted(r))))) if round == 0 && r == 1 && pulsed.get() => {
             info!("[round 0] runner ended with Restarted({})", r);
             true
         }

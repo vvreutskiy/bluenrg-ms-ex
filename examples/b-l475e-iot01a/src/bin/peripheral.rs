@@ -1,10 +1,10 @@
-//! M3/M4 check: trouble peripheral with a Battery Service. Advertises as "bluenrg-ms",
+//! Peripheral check: trouble peripheral with a Battery Service. Advertises as "bluenrg-ms",
 //! notifies the battery level every 2 s while connected, and exits after `RUN_SECS`.
 #![no_std]
 #![no_main]
 
-use bluenrg_ms::BlueNrg;
-use bluenrg_ms::aci::SetTxPowerLevel;
+use bluenrg_ms_ex::BlueNrg;
+use bluenrg_ms_ex::aci::SetTxPowerLevel;
 use bt_hci::controller::ExternalController;
 use defmt::{info, warn};
 use embassy_executor::Spawner;

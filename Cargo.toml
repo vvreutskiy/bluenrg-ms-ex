@@ -1,9 +1,15 @@
 [package]
-name = "bluenrg-ms"
+name = "bluenrg-ms-ex"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
 description = "Async bt-hci transport for the ST BlueNRG-MS (SPBTLE-RF) BLE network coprocessor over SPI"
+repository = "https://github.com/vvreutskiy/bluenrg-ms-ex"
+readme = "README.md"
+keywords = ["ble", "bluetooth", "bluenrg", "embedded", "no-std"]
+categories = ["embedded", "no-std", "hardware-support"]
+rust-version = "1.88"
+exclude = ["/tools", "/examples", "/.github"]
 
 [features]
 defmt = ["dep:defmt", "bt-hci/defmt", "embassy-sync/defmt"]

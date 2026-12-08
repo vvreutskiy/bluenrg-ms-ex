@@ -1,0 +1,133 @@
+# bluenrg-ms-ex
+
+Async [`bt-hci`](https://github.com/embassy-rs/bt-hci) transport for the ST **BlueNRG-MS**
+BLE network coprocessor (for example the **SPBTLE-RF** module) over SPI. `no_std`, no
+allocator, no runner task.
+
+The driver puts the chip in link-layer-only (LL-only) mode. The chip is then a standard
+HCI controller, and a host stack such as [`trouble-host`](https://github.com/embassy-rs/trouble)
+runs on the MCU.
+
+## Status
+
+All items in this table were tested on a B-L475E-IOT01A board (BlueNRG-MS FW 7.3.1). The peers
+were Windows (bleak) and an nRF52840-DK with the trouble examples.
+
+| Feature | Result on the board |
+|---|---|
+| SPI framing, boot event, LL-only mode | 3/3 resets |
+| trouble-host 0.8 init through `ExternalController` | passes |
+| Peripheral: advertising, GATT read, notifications | seen and used from Windows |
+| Central: scan, connect, GATT read, notifications | with the nRF52840-DK |
+| TX power (`aci::SetTxPowerLevel`) | 22 dB RSSI drop from 8 dBm to -18 dBm |
+| Run-time chip restart reported as `Error::Restarted` | 3/3 runs, the rebuilt stack advertises again |
+| LE Secure Connections pairing as central (Just Works) | 3/3 runs, encrypted reads |
+
+## Usage
+
+```rust,ignore
+use bluenrg_ms_ex::BlueNrg;
+use bt_hci::controller::ExternalController;
+use trouble_host::prelude::*;
+
+// spi: embedded-hal-async SpiBus (mode 0, at most 8 MHz)
+// cs, rst: OutputPin (RESET is active low; start it low)
+// irq: InputPin + Wait (pull-down)
+// delay: DelayNs
+let controller: ExternalController<_, 10> =
+    ExternalController::new(BlueNrg::new(spi, cs, irq, rst, delay));
+
+// The chip has no own address in LL-only mode, so set a static random address.
+let mut resources: HostResources<DefaultPacketPool, 1, 2> = HostResources::new();
+let stack = trouble_host::new(controller, &mut resources)
+    .set_random_address(address)
+    .build();
+
+// After init, optional vendor commands:
+stack.command(bluenrg_ms_ex::aci::SetTxPowerLevel::from_dbm(-2)).await?;
+```
+
+HCI Reset never goes to the chip. The driver pulses RESET, waits for the boot event,
+enables LL-only mode and answers the host with a Command Complete. So each host start gives
+a clean chip.
+
+Cargo feature `defmt` adds `defmt::Format` for the public types.
+
+## B-L475E-IOT01A wiring
+
+| Signal | Pin |
+|---|---|
+| SPI3 SCK / MISO / MOSI | PC10 / PC11 / PC12 (AF6) |
+| CS | PD13 |
+| IRQ | PE6 (EXTI6, pull-down) |
+| RESET | PA8 (active low) |
+
+## Examples
+
+The examples are in `examples/b-l475e-iot01a`. Build them from that directory, and run them
+with [probe-rs](https://probe.rs). Every example except `blinky` exits by itself with a
+semihosting exit code: 0 is a pass, 1 is a fail.
+
+| Bin | What it does |
+|---|---|
+| `blinky` | Blinks LED2. Checks the toolchain and the probe. |
+| `boot` | Resets the chip 3 times and logs the boot event. |
+| `hci` | Runs the trouble init commands and logs each result. |
+| `peripheral` | Battery Service peripheral "bluenrg-ms". `TX_DBM` at build time sets the TX power. |
+| `central` | Scans, connects to trouble `ble_bas_peripheral`, reads and subscribes. With `--features security` it pairs first. |
+| `restart` | Resets the chip behind the driver, then rebuilds the stack. |
+| `config` | Raw ACI/HCI diagnostic (config data, role, LeRand). It writes no flash. |
+
+```sh
+cd examples/b-l475e-iot01a
+cargo run --release --bin peripheral
+```
+
+If more than one probe is connected, run probe-rs with a probe selector:
+
+```sh
+cargo build --release --bin peripheral
+probe-rs run --chip STM32L475VGTx --probe 0483:3752 ../../target/thumbv7em-none-eabihf/release/peripheral
+```
+
+`tools/peer/peer.py` is a [bleak](https://github.com/hbldh/bleak) script for the PC side
+(`scan`, `scan --rssi N`, `notify`). Run it with `uv run --no-project tools/peer/peer.py --help`.
+
+## Tests
+
+```sh
+cargo test
+```
+
+The host tests use a scripted mock of the chip. They check the exact bytes on the wire.
+
+## Known limits
+
+- No timeout while the driver waits for the boot event or the LL-only reply. Put the host in a timeout.
+- The chip gives 27-byte ACL packets and 1 ACL buffer, so throughput is low.
+- The chip does not know `LeSetResolvablePrivateAddrTimeout` (0x202E). The driver answers it with
+  success, because trouble `security` stops its init on the error. The chip makes no RPAs.
+- The chip rejects `LeCreateConn` while a scan is on. Wait about 200 ms after a scan ends
+  (see `central.rs`).
+- Bonding and pairing as peripheral are not tested.
+
+## How this code was made
+
+The code in this repository was generated with AI (Anthropic Claude), and tested on the
+hardware listed above. These documents and projects were used as references:
+
+- ST UM1865: BlueNRG-MS Bluetooth LE stack application command interface (ACI)
+- ST PM0237: BlueNRG-MS programming manual
+- ST STM32CubeL4 B-L475E-IOT01A BLE applications (HeartRate, P2P_LedButton)
+- Zephyr `drivers/bluetooth/hci/hci_spi_st.c`
+- [stm32duino/STM32duinoBLE](https://github.com/stm32duino/STM32duinoBLE)
+- [tobymurray/wrist-rs](https://github.com/tobymurray/wrist-rs) (BlueNRG-2 driver)
+- [danielgallagher0/bluenrg](https://github.com/danielgallagher0/bluenrg)
+- [embassy-rs/trouble](https://github.com/embassy-rs/trouble),
+  [embassy-rs/bt-hci](https://github.com/embassy-rs/bt-hci) and
+  [embassy-rs/embassy](https://github.com/embassy-rs/embassy) (cyw43)
+- [esp-rs/esp-hal](https://github.com/esp-rs/esp-hal) (esp-radio)
+
+## License
+
+MIT. See [LICENSE](LICENSE).

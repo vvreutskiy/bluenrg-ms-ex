@@ -7,8 +7,8 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use bluenrg_ms::BlueNrg;
-use bluenrg_ms::spi::Link;
+use bluenrg_ms_ex::BlueNrg;
+use bluenrg_ms_ex::spi::Link;
 
 #[derive(Default)]
 pub struct Chip {

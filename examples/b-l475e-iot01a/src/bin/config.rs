@@ -1,12 +1,12 @@
-//! Config-data diagnostic (PLAN "Later 3"): reads the static random address (0x80) after pin
-//! resets and tests whether writing mode 0x2D lets LeCreateConn work while scanning (M5).
+//! Config-data diagnostic: reads the static random address (0x80) after pin
+//! resets and tests whether writing mode 0x2D lets LeCreateConn work while scanning.
 //! Sends raw commands, so a reply of any length is logged and never panics. Never sends
 //! ACI_GATT_INIT or ACI_GAP_INIT (they write ER/IR to chip flash).
 //! E4 logs the raw LeRand (x2) and 0x202E replies. Exit 0 = every step got a reply.
 #![no_std]
 #![no_main]
 
-use bluenrg_ms::BlueNrg;
+use bluenrg_ms_ex::BlueNrg;
 use bt_hci::ControllerToHostPacket;
 use bt_hci::transport::{PacketKind, PacketToController, Transport};
 use defmt::{Debug2Format, error, info};
@@ -144,7 +144,7 @@ async fn scan_conn<T: Transport>(t: &T, ok: &mut bool, label: &str, write: Optio
         None => info!("E3 {=str} write=- scan={=u8:02x} create_conn={=u8:02x}", label, sc, s),
     }
     if label == "default" && s == 0 {
-        info!("E3 default 00: M5 not reproduced");
+        info!("E3 default 00: Command Disallowed not reproduced");
     }
     status(t, ok, "CREATE_CANCEL", CREATE_CANCEL).await;
     status(t, ok, "SCAN_OFF", SCAN_OFF).await;
@@ -217,7 +217,7 @@ async fn run<T: Transport>(t: &T, ok: &mut bool) {
         info!("E1 pub {=[u8]:02x}", r.bytes());
     }
 
-    // E4 (security plan phase 0): raw replies to trouble's `security` init commands. LeRand runs
+    // E4: raw replies to trouble's `security` init commands. LeRand runs
     // twice so the reader can check the two values differ.
     if reset(t, ok, "E4").await {
         cmd(t, ok, "LE_RAND", LE_RAND, 1).await;
