@@ -1,5 +1,9 @@
 # bluenrg-ms-ex
 
+[![CI](https://github.com/vvreutskiy/bluenrg-ms-ex/actions/workflows/ci.yml/badge.svg)](https://github.com/vvreutskiy/bluenrg-ms-ex/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/bluenrg-ms-ex.svg)](https://crates.io/crates/bluenrg-ms-ex)
+[![docs.rs](https://docs.rs/bluenrg-ms-ex/badge.svg)](https://docs.rs/bluenrg-ms-ex)
+
 Async [`bt-hci`](https://github.com/embassy-rs/bt-hci) transport for the ST **BlueNRG-MS**
 BLE network coprocessor (for example the **SPBTLE-RF** module) over SPI. `no_std`, no
 allocator, no runner task.
