@@ -3,7 +3,7 @@
 //! Wrap [`BlueNrg`] in `bt_hci::controller::ExternalController` and give it to a
 //! host such as `trouble-host`. The driver runs the chip in link-layer-only mode,
 //! so the chip is a standard HCI controller.
-//! Vendor commands such as TX power are in [`aci`].
+//! Vendor commands (TX power, firmware build number, config data, standby) are in [`aci`].
 #![no_std]
 
 use core::convert::Infallible;

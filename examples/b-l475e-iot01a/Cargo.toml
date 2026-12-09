@@ -47,6 +47,11 @@ test = false
 bench = false
 
 [[bin]]
+name = "aci"
+test = false
+bench = false
+
+[[bin]]
 name = "peripheral"
 test = false
 bench = false

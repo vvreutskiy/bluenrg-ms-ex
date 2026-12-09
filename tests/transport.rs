@@ -1,11 +1,11 @@
 mod common;
 
 use bluenrg_ms_ex::{Error, Stats};
-use bluenrg_ms_ex::aci::SetTxPowerLevel;
+use bluenrg_ms_ex::aci::{DeviceStandby, GetFwBuildNumber, ReadConfigData, SetTxPowerLevel};
 use bt_hci::cmd::controller_baseband::Reset;
-use bt_hci::cmd::{Cmd, SyncCmd};
+use bt_hci::cmd::{self, Cmd, SyncCmd};
 use bt_hci::cmd::le::{LeClearResolvingList, LeReadBufferSize, LeSetResolvablePrivateAddrTimeout};
-use bt_hci::param::Duration;
+use bt_hci::param::{self, Duration};
 use bt_hci::controller::{ControllerCmdSync, ExternalController};
 use bt_hci::transport::Transport;
 use bt_hci::{FixedSizeValue, WriteHci};
@@ -211,7 +211,7 @@ fn acl_packet_that_looks_like_boot_is_not_a_restart() {
 }
 
 /// Boots the mock with an intercepted Reset, then runs `cmd` through ExternalController.
-fn exec_after_reset<C>(chip: Chip, cmd: C) -> (C::Return, Shared)
+fn try_exec_after_reset<C>(chip: Chip, cmd: C) -> (Result<C::Return, cmd::Error<Error>>, Shared)
 where
     C: SyncCmd,
     C::Return: FixedSizeValue,
@@ -227,12 +227,23 @@ where
     };
     let cmds = async {
         ControllerCmdSync::<Reset>::exec(&ctrl, &Reset::new()).await.unwrap();
-        ControllerCmdSync::exec(&ctrl, &cmd).await.unwrap()
+        ControllerCmdSync::exec(&ctrl, &cmd).await
     };
     match block_on(select(cmds, rx_loop)) {
         embassy_futures::select::Either::First(r) => (r, c),
         embassy_futures::select::Either::Second(_) => unreachable!(),
     }
+}
+
+/// Like `try_exec_after_reset`, and the command must succeed.
+fn exec_after_reset<C>(chip: Chip, cmd: C) -> (C::Return, Shared)
+where
+    C: SyncCmd,
+    C::Return: FixedSizeValue,
+    ExternalController<TestNrg, 10>: ControllerCmdSync<C>,
+{
+    let (r, c) = try_exec_after_reset(chip, cmd);
+    (r.unwrap(), c)
 }
 
 #[test]
@@ -280,6 +291,77 @@ fn tx_power_exec_success_bytes_on_wire() {
     let ((), c) = exec_after_reset(chip, SetTxPowerLevel::from_dbm(-2));
     let c = c.borrow();
     assert_eq!(wire(&c), [LL_ONLY.as_slice(), &TX_MINUS2].concat(), "LL-only, then TX power, no HCI Reset");
+}
+
+const FW_BUILD: [u8; 4] = [0x01, 0x00, 0xFC, 0x00];
+const FW_BUILD_OK: [u8; 9] = [0x04, 0x0E, 0x06, 0x01, 0x00, 0xFC, 0x00, 0xA6, 0x0F]; // build 0x0FA6 on FW 7.3.1
+const READ_ROLE: [u8; 5] = [0x01, 0x0D, 0xFC, 0x01, 0x2D];
+const READ_ROLE_OK: [u8; 8] = [0x04, 0x0E, 0x05, 0x01, 0x0D, 0xFC, 0x00, 0x02];
+const READ_ADDR: [u8; 5] = [0x01, 0x0D, 0xFC, 0x01, 0x00];
+const READ_ADDR_OK: [u8; 13] = [0x04, 0x0E, 0x0A, 0x01, 0x0D, 0xFC, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+const STANDBY: [u8; 4] = [0x01, 0x13, 0xFC, 0x00];
+
+#[test]
+fn aci_command_bytes() {
+    fn bytes<C: WriteHci>(c: C) -> Vec<u8> {
+        let mut buf = vec![0u8; c.size()];
+        c.write_hci(&mut buf[..]).unwrap();
+        buf
+    }
+    assert_eq!(bytes(GetFwBuildNumber::new()), [0x00, 0xFC, 0x00]);
+    assert_eq!(bytes(ReadConfigData::ROLE), [0x0D, 0xFC, 0x01, 0x2D]);
+    assert_eq!(bytes(ReadConfigData::PUBLIC_ADDRESS), [0x0D, 0xFC, 0x01, 0x00]);
+    assert_eq!(bytes(DeviceStandby::new()), [0x13, 0xFC, 0x00]);
+}
+
+#[test]
+fn fw_build_exec() {
+    let mut chip = booting_chip();
+    chip.responses.push((FW_BUILD.to_vec(), FW_BUILD_OK.to_vec()));
+    let (ret, c) = exec_after_reset(chip, GetFwBuildNumber::new());
+    assert_eq!(ret, 0x0FA6);
+    assert_eq!(wire(&c.borrow()), [LL_ONLY.as_slice(), &FW_BUILD].concat());
+}
+
+#[test]
+fn read_config_role_exec() {
+    let mut chip = booting_chip();
+    chip.responses.push((READ_ROLE.to_vec(), READ_ROLE_OK.to_vec()));
+    let (ret, c) = exec_after_reset(chip, ReadConfigData::ROLE);
+    assert_eq!(ret, [0x02]);
+    assert_eq!(wire(&c.borrow()), [LL_ONLY.as_slice(), &READ_ROLE].concat());
+}
+
+#[test]
+fn read_config_public_address_exec() {
+    let mut chip = booting_chip();
+    chip.responses.push((READ_ADDR.to_vec(), READ_ADDR_OK.to_vec()));
+    let (ret, _c) = exec_after_reset(chip, ReadConfigData::PUBLIC_ADDRESS);
+    assert_eq!(ret, [0xFF; 6]);
+}
+
+#[test]
+fn read_config_short_reply() {
+    let mut chip = booting_chip();
+    chip.responses.push((READ_ADDR.to_vec(), vec![0x04, 0x0E, 0x05, 0x01, 0x0D, 0xFC, 0x00, 0xFF]));
+    let (r, _c) = try_exec_after_reset(chip, ReadConfigData::PUBLIC_ADDRESS);
+    assert!(matches!(r, Err(cmd::Error::Hci(e)) if e == param::Error::INVALID_HCI_PARAMETERS));
+}
+
+#[test]
+fn standby_exec() {
+    let mut chip = booting_chip();
+    chip.responses.push((STANDBY.to_vec(), vec![0x04, 0x0E, 0x04, 0x01, 0x13, 0xFC, 0x00]));
+    let ((), c) = exec_after_reset(chip, DeviceStandby::new());
+    assert_eq!(wire(&c.borrow()), [LL_ONLY.as_slice(), &STANDBY].concat());
+}
+
+#[test]
+fn standby_disallowed() {
+    let mut chip = booting_chip();
+    chip.responses.push((STANDBY.to_vec(), vec![0x04, 0x0E, 0x04, 0x01, 0x13, 0xFC, 0x0C]));
+    let (r, _c) = try_exec_after_reset(chip, DeviceStandby::new());
+    assert!(matches!(r, Err(cmd::Error::Hci(e)) if e == param::Error::CMD_DISALLOWED));
 }
 
 /// trouble `security` init: LE Set RPA Timeout 900 s, and the chip's UNKNOWN_CMD Command Status.

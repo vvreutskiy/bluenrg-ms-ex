@@ -24,6 +24,7 @@ were Windows (bleak) and an nRF52840-DK with the trouble examples.
 | Peripheral: advertising, GATT read, notifications | seen and used from Windows |
 | Central: scan, connect, GATT read, notifications | with the nRF52840-DK |
 | TX power (`aci::SetTxPowerLevel`) | 22 dB RSSI drop from 8 dBm to -18 dBm |
+| Vendor commands (`aci::GetFwBuildNumber`, `ReadConfigData`, `DeviceStandby`) | 3/3 runs: build 0x0FA6, role 2, standby, then the next command wakes the chip in about 2 ms |
 | Run-time chip restart reported as `Error::Restarted` | 3/3 runs, the rebuilt stack advertises again |
 | LE Secure Connections pairing as central (Just Works) | 3/3 runs, encrypted reads |
 | LE Secure Connections pairing as peripheral (Just Works) | 3/3 runs: paired in about 3.1 s, encrypted read and subscribe |
@@ -52,6 +53,7 @@ let stack = trouble_host::new(controller, &mut resources)
 
 // After init, optional vendor commands:
 stack.command(bluenrg_ms_ex::aci::SetTxPowerLevel::from_dbm(-2)).await?;
+let build = stack.command(bluenrg_ms_ex::aci::GetFwBuildNumber::new()).await?;
 ```
 
 HCI Reset never goes to the chip. The driver pulses RESET, waits for the boot event,
@@ -85,6 +87,7 @@ semihosting exit code: 0 is a pass, 1 is a fail.
 | `central` | Scans, connects to trouble `ble_bas_peripheral`, reads and subscribes. With `--features security` it pairs first. |
 | `restart` | Resets the chip behind the driver, then rebuilds the stack. |
 | `timeout` | Holds RESET low so HCI Reset times out, then checks that a second Reset works. |
+| `aci` | Runs the vendor commands: firmware build number, config data, standby and wake. |
 | `config` | Raw ACI/HCI diagnostic (config data, role, LeRand). It writes no flash. |
 
 ```sh
@@ -122,6 +125,8 @@ The host tests use a scripted mock of the chip. They check the exact bytes on th
   trouble resolves addresses in the host.
 - The chip rejects `LeCreateConn` while a scan is on. Wait about 200 ms after a scan ends
   (see `central.rs`).
+- In LL-only mode the chip has no public address. `aci::ReadConfigData::PUBLIC_ADDRESS` reads
+  FF x6. Set a static random address (see Usage).
 - Bonds are kept in RAM only. They are lost at reset. The examples do not store them in flash.
 
 ## How this code was made
